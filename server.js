@@ -45,6 +45,9 @@ async function loadDb() {
   if (!db.items) { db.items = []; changed = true; }
   if (!db.settings.tasks) { db.settings.tasks = DEFAULT_TASKS.map(n => Object.assign(newTask(n), TASK_META[n] || {})); changed = true; } // 기존 데이터에도 기본 작업 목록 추가
   db.settings.tasks.forEach(t => { if (!('kind' in t)) { Object.assign(t, { kind: '' }, TASK_META[t.name] || {}); changed = true; } }); // 이전 버전 작업에 종류 부여
+  if (!db.applications) { db.applications = []; changed = true; }
+  if (!db.settings.recruit) { db.settings.recruit = { open: true, title: '봄찬 물류 알바 모집', desc: '근무지·시간·시급은 지원해 주시면 문자나 전화로 안내드려요.' }; changed = true; }
+  if (purgeApps()) changed = true;
   if (!(db.settings.taskVer >= 2)) { // 밀크런·쉽먼트는 여러 품목 선택, 밀크런 이슈는 특이사항 입력으로 전환 (한 번만)
     db.settings.tasks.forEach(t => {
       if ((t.name === '밀크런' || t.name === '쉽먼트') && t.kind === 'item') t.kind = 'multi';
@@ -78,6 +81,28 @@ const BREAK = { id: 'break', name: '휴게' };
 // kind: 'item' = 품목 1개 + 수량, 'multi' = 품목 여러 개 + 각각 수량, 'memo' = 특이사항 입력, 'sub' = 세부 작업 선택, '' = 일반
 const newTask = (name, kind, subs) => ({ id: 't' + crypto.randomBytes(5).toString('hex'), name, kind: kind || '', ...(subs && subs.length ? { subs } : {}) });
 const TASK_META = { '선작업': { kind: 'item' }, '밀크런': { kind: 'multi' }, '쉽먼트': { kind: 'multi' }, '밀크런 이슈': { kind: 'memo' }, '운영관리': { kind: 'sub', subs: ['회의', '사무업무', '쿠팡서류'] } };
+/* ---------- 알바 지원 ---------- */
+const APP_STATUS = ['new', 'contacted', 'hired', 'hold'];
+const APP_KEEP_DAYS = 180; // 지원자 정보 보관 기간 (지원 화면의 동의 문구와 같아야 함)
+function purgeApps() { const lim = Date.now() - APP_KEEP_DAYS * 864e5, n = db.applications.length; db.applications = db.applications.filter(a => a.at > lim); return n !== db.applications.length; }
+const applyHits = new Map();
+function applyLimit(ip) { const now = Date.now(), a = (applyHits.get(ip) || []).filter(t => now - t < 3600e3); if (a.length >= 15) throw E(429, '잠시 뒤에 다시 시도해 주세요.'); a.push(now); applyHits.set(ip, a); }
+// 문자 발송 (솔라피). 환경 변수 SOLAPI_API_KEY, SOLAPI_API_SECRET, SMS_FROM(등록된 발신번호), NOTIFY_PHONE(받는 번호)이 모두 있어야 보냄
+async function sendSms(text) {
+  const { SOLAPI_API_KEY: k, SOLAPI_API_SECRET: s, SMS_FROM: from, NOTIFY_PHONE: to } = process.env;
+  if (!k || !s || !from || !to) return 'off';
+  try {
+    const date = new Date().toISOString(), salt = crypto.randomBytes(16).toString('hex');
+    const signature = crypto.createHmac('sha256', s).update(date + salt).digest('hex');
+    const r = await fetch('https://api.solapi.com/messages/v4/send', {
+      method: 'POST', signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/json', Authorization: `HMAC-SHA256 apiKey=${k}, date=${date}, salt=${salt}, signature=${signature}` },
+      body: JSON.stringify({ message: { to: to.replace(/\D/g, ''), from: from.replace(/\D/g, ''), text } }),
+    });
+    if (!r.ok) console.error('sms failed', r.status);
+    return r.ok ? 'sent' : 'failed';
+  } catch (e) { console.error('sms error', e.name); return 'failed'; }
+}
 const closeSeg = (r, t) => { const s = (r.segments || []).find(x => !x.end); if (s) s.end = t; };
 const hasJob = s => !!(s && (s.item || s.items || s.memo !== undefined)); // 수량이나 특이사항을 적는 작업
 // 수량·특이사항을 저장할 대상: 지금 하는 작업, 휴게 중이면 쉬기 직전 작업
@@ -93,7 +118,7 @@ const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) th
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, workers: db.workers.map(pubWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, applications: db.applications, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
   return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: pubWorker(me), records: db.records.filter(r => r.wid === me.id) };
 }
@@ -108,6 +133,25 @@ async function api(req, url, body, ip) {
     else { const w = db.workers.find(x => x.name === String(body.name || '').trim()); if (w && checkPin(body.pin, w.pin)) ok = { role: 'worker', wid: w.id }; }
     if (!ok) { fail(ip); throw E(401, '이름 또는 PIN이 올바르지 않습니다.'); }
     return { token: sign({ ...ok, exp: Date.now() + TOKEN_TTL }) };
+  }
+  if (route === 'GET /api/recruit') { const r = db.settings.recruit; return { open: !!r.open, title: r.title, desc: r.desc }; } // 로그인 없이 볼 수 있는 모집 공고
+  if (route === 'POST /api/apply') { // 로그인 없이 지원
+    applyLimit(ip);
+    if (body.hp) return { ok: true }; // 봇이 채우는 숨은 칸: 조용히 무시
+    if (!db.settings.recruit.open) throw E(409, '지금은 모집 중이 아닙니다.');
+    const name = String(body.name || '').trim(), phone = String(body.phone || '').replace(/\D/g, '');
+    const days = String(body.days || '').trim(), note = String(body.note || '').trim();
+    if (!name || name.length > 20) throw E(400, '이름을 20자 이내로 입력해 주세요.');
+    if (!/^01[016789]\d{7,8}$/.test(phone)) throw E(400, '연락처를 010으로 시작하는 휴대폰 번호로 입력해 주세요.');
+    if (days.length > 100 || note.length > 300) throw E(400, '내용이 너무 깁니다.');
+    if (body.agree !== true) throw E(400, '개인정보 수집·이용에 동의해 주세요.');
+    purgeApps();
+    if (db.applications.some(a => a.phone === phone && Date.now() - a.at < 864e5)) return { ok: true, dup: true }; // 같은 번호로 하루 안에 다시 오면 한 번만 접수
+    const app = { id: 'a' + crypto.randomBytes(6).toString('hex'), at: Date.now(), name, phone, days, note, status: 'new', sms: 'off' };
+    db.applications.push(app);
+    const fmt = phone.length === 11 ? `${phone.slice(0, 3)}-${phone.slice(3, 7)}-${phone.slice(7)}` : `${phone.slice(0, 3)}-${phone.slice(3, 6)}-${phone.slice(6)}`;
+    app.sms = await sendSms(`[봄펀치] 알바 지원 ${name} ${fmt}${days ? ' / ' + days.slice(0, 30) : ''}`); // 문자가 실패해도 지원은 접수됨
+    await save(); return { ok: true };
   }
   const m = /^Bearer (.+)$/.exec(req.headers.authorization || ''); const auth = m && verify(m[1]);
   if (!auth) throw E(401, '로그인이 필요합니다.');
@@ -235,6 +279,19 @@ async function api(req, url, body, ip) {
       if (body.pin != null) { if (!validPin(body.pin)) throw E(400, 'PIN은 숫자 4~8자리입니다.'); w.pin = hashPin(body.pin); }
       if (body.wage != null) { const x = parseInt(body.wage, 10); if (!(x > 0)) throw E(400, '시급을 확인하세요.'); w.wage = x; }
     }
+    await save(); return {};
+  }
+  if (route === 'PUT /api/admin/recruit') { // 모집 공고
+    const r = db.settings.recruit;
+    if (body.open != null) r.open = !!body.open;
+    if (body.title != null) r.title = String(body.title).trim().slice(0, 40) || r.title;
+    if (body.desc != null) r.desc = String(body.desc).trim().slice(0, 300);
+    await save(); return {};
+  }
+  if ((mm = /^(PATCH|DELETE) \/api\/admin\/applications\/(\w+)$/.exec(route))) {
+    const a = db.applications.find(x => x.id === mm[2]); if (!a) throw E(404, '지원 내역을 찾을 수 없습니다.');
+    if (mm[1] === 'DELETE') db.applications = db.applications.filter(x => x !== a);
+    else { if (!APP_STATUS.includes(body.status)) throw E(400, '상태를 확인하세요.'); a.status = body.status; }
     await save(); return {};
   }
   if (route === 'POST /api/admin/records') { // 누락된 기록 수동 입력

@@ -65,6 +65,8 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .gtabs button.on{background:var(--g);color:#fff;border-color:var(--g)}
 .stp{display:flex;gap:10px;align-items:flex-start;padding:6px 0;font-size:14px;line-height:1.5}
 .stp span{flex:0 0 24px;height:24px;border-radius:50%;background:var(--g);color:#fff;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:center}
+.agree{display:flex;align-items:flex-start;gap:8px;margin:4px 0 8px;font-size:14px}
+.agree input{width:20px;height:20px;margin:0;flex:0 0 20px}
 .qrow{display:flex;align-items:center;gap:8px}
 .qrow b{flex:1;font-size:14px;margin-bottom:8px}
 .qrow input{flex:0 0 100px;width:100px}
@@ -165,7 +167,39 @@ function loginView(){
   <div class="card"><h2>관리자</h2>
     <input id="ap" type="password" inputmode="numeric" placeholder="관리자 PIN">
     <button class="ghost" style="width:100%" data-act="alogin">관리자 로그인</button></div>
+  ${RECRUIT&&RECRUIT.open?`<div class="card inst"><h2>🙋 ${esc(RECRUIT.title)}</h2><div class="sub" style="margin-bottom:10px">${esc(RECRUIT.desc)}</div><button style="width:100%" data-act="apply">알바 지원하기</button></div>`:''}
   <div class="msg ${ui.err?'err':'ok'}">${esc(ui.msg)}</div>`;
+}
+/* ---------- 알바 지원 ---------- */
+let RECRUIT=null;   // 모집 공고 (로그인 없이 불러옴)
+async function loadRecruit(){
+  try{RECRUIT=await api('GET','/api/recruit')}catch(e){RECRUIT={open:false}}
+  if(!token||!S)render();
+  if(RECRUIT.open&&!token&&new URLSearchParams(location.search).get('apply')==='1'&&!$('#sheet'))openApply();   // 공고 링크(?apply=1)로 들어오면 바로 지원 창
+}
+function openApply(){
+  sheetEl().innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh">
+    <div class="shh"><b>🙋 알바 지원</b><button class="ghost sm" data-act="closesheet">닫기</button></div>
+    <div class="qlist">
+      <div class="sub" style="margin-bottom:10px"><b>${esc(RECRUIT.title)}</b><br>${esc(RECRUIT.desc)}</div>
+      <input id="apn" placeholder="이름" maxlength="20" autocomplete="name">
+      <input id="app" type="tel" inputmode="tel" placeholder="휴대폰 번호 (010-0000-0000)" autocomplete="tel">
+      <input id="apd" placeholder="일할 수 있는 요일·시간 (예: 평일 오후, 주말 종일)" maxlength="100">
+      <textarea id="apm" rows="3" maxlength="300" placeholder="하고 싶은 말 (선택)"></textarea>
+      <input id="aph" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px">
+      <label class="agree"><input type="checkbox" id="apg"><span><b>[필수]</b> 개인정보 수집·이용에 동의합니다</span></label>
+      <div class="sub" style="margin-bottom:10px">· 수집 항목: 이름, 휴대폰 번호, 가능한 요일·시간, 하고 싶은 말<br>· 이용 목적: 알바 채용 상담과 연락<br>· 보관 기간: 지원일로부터 6개월 뒤 삭제 (그 전에 삭제를 요청할 수 있습니다)<br>· 동의하지 않으셔도 되지만, 이 경우 지원할 수 없습니다.</div>
+    </div>
+    <button style="width:100%" id="apbtn" data-act="submitapply">지원하기</button></div>`;
+}
+async function submitApply(){
+  const btn=$('#apbtn');btn.disabled=true;
+  try{
+    await api('POST','/api/apply',{name:$('#apn').value,phone:$('#app').value,days:$('#apd').value,note:$('#apm').value,hp:$('#aph').value,agree:$('#apg').checked});
+    sheetEl().innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="shh"><b>🙌 지원이 접수됐어요</b></div>
+      <div style="margin:6px 0 14px;line-height:1.6">지원해 주셔서 감사합니다.<br>확인한 뒤 남겨 주신 번호로 연락드릴게요.</div>
+      <button style="width:100%" data-act="closesheet">확인</button></div>`;
+  }catch(er){btn.disabled=false;alert(er.message)}
 }
 // 작업별 누적 분: {이름: 분}
 function taskTotals(records){
@@ -247,7 +281,8 @@ function workerView(){
   <div class="card scroll"><table><tr><th>일</th><th>출근</th><th>퇴근</th><th>근무</th><th>급여</th></tr>${rows||'<tr><td colspan=5 class="sub">기록이 없습니다</td></tr>'}</table></div>`;
 }
 function adminView(){
-  const tabs=[['today','오늘'],['month','월 정산'],['workers','직원'],['settings','설정']];
+  const newApps=(S.applications||[]).filter(a=>a.status==='new').length;
+  const tabs=[['today','오늘'],['month','월 정산'],['apps','지원자'+(newApps?` (${newApps})`:'')],['workers','직원'],['settings','설정']];
   const wm=Object.fromEntries(S.workers.map(w=>[w.id,w]));
   let body='';
   if(ui.tab==='today'){
@@ -285,6 +320,20 @@ function adminView(){
         <table><tr><th>품목</th><th>작업</th><th>수량</th><th>시간</th></tr>${p.map(x=>`<tr><td>${esc(x.item)}</td><td>${esc(x.task)}</td><td>${x.qty}</td><td>${fmtMin(x.min)}</td></tr>`).join('')}</table><div class="sub">여러 품목을 함께 한 시간은 품목 수로 나눠 표시합니다.</div></div>`:''})()}
       ${memoCard(S.records.filter(r=>r.date.startsWith(ui.month)),wm,'이번 달 특이사항')}`;
   }
+  if(ui.tab==='apps'){
+    const st={new:'신규',contacted:'연락함',hired:'채용',hold:'보류'};
+    const fmtPh=p=>p.length===11?`${p.slice(0,3)}-${p.slice(3,7)}-${p.slice(7)}`:`${p.slice(0,3)}-${p.slice(3,6)}-${p.slice(6)}`;
+    const list=[...(S.applications||[])].sort((a,b)=>b.at-a.at);
+    const d=t=>{const x=new Date(t);return `${x.getMonth()+1}/${x.getDate()} ${hm(t)}`};
+    body=`<div class="card"><div class="sub">${S.smsOn?'📱 새 지원이 오면 문자로 알려 드려요.':'⚠️ 문자 알림이 꺼져 있어요. 지원은 이 화면에 쌓입니다. (설정 방법은 안내를 확인하세요)'}</div>
+      <div class="sub" style="margin-top:4px">지원자 정보는 지원일로부터 6개월 뒤 자동으로 삭제됩니다.</div></div>
+      ${list.map(a=>`<div class="card"><div class="shh"><b>${esc(a.name)}</b><span class="tag ${a.status==='new'?'':'sub'}">${st[a.status]}</span></div>
+        <div class="sub" style="margin-bottom:6px">${d(a.at)} 지원${a.sms==='sent'?' · 문자 발송됨':a.sms==='failed'?' · ⚠️ 문자 발송 실패':''}</div>
+        <div style="margin-bottom:6px">📞 <a href="tel:${a.phone}">${fmtPh(a.phone)}</a> · <a href="sms:${a.phone}">문자 보내기</a></div>
+        ${a.days?`<div style="margin-bottom:4px">🕒 ${esc(a.days)}</div>`:''}${a.note?`<div class="memo">${esc(a.note)}</div>`:''}
+        <div class="row" style="margin-top:8px"><select class="appst" data-id="${a.id}" style="margin:0">${Object.entries(st).map(([k,l])=>`<option value="${k}" ${a.status===k?'selected':''}>${l}</option>`).join('')}</select>
+          <button class="sm danger" data-act="delapp" data-id="${a.id}" style="flex:0 0 70px">삭제</button></div></div>`).join('')||'<div class="card sub">아직 지원자가 없습니다.</div>'}`;
+  }
   if(ui.tab==='workers'){
     const rows=S.workers.map(w=>`<tr><td>${esc(w.name)}</td><td>${won(w.wage)}</td>
       <td><button class="sm ghost" data-act="wage" data-id="${w.id}">시급</button> <button class="sm ghost" data-act="resetpin" data-id="${w.id}">PIN 재설정</button> <button class="sm danger" data-act="delw" data-id="${w.id}">삭제</button></td></tr>`).join('');
@@ -295,7 +344,15 @@ function adminView(){
   }
   if(ui.tab==='settings'){
     const s=S.settings;
-    body=`<div class="card"><h2>작업 종류 (직원 화면의 작업 버튼)</h2>
+    const rc=S.recruit;
+    body=`<div class="card"><h2>🙋 알바 모집 공고</h2>
+      <label class="agree"><input type="checkbox" id="rco" ${rc.open?'checked':''}><span>모집 중 (끄면 지원 버튼이 사라져요)</span></label>
+      <input id="rct" maxlength="40" value="${esc(rc.title)}" placeholder="공고 제목">
+      <textarea id="rcd" rows="3" maxlength="300" placeholder="안내 문구">${esc(rc.desc)}</textarea>
+      <button style="width:100%;margin-bottom:8px" data-act="saverecruit">공고 저장</button>
+      <div class="sub">지원 링크 (카톡·당근·문자로 보내세요)</div>
+      <div class="row" style="margin-top:4px"><input readonly value="${esc(location.origin)}/?apply=1" style="margin:0;font-size:13px"><button class="sm" data-act="copyapply" style="flex:0 0 60px">복사</button></div></div>
+      <div class="card"><h2>작업 종류 (직원 화면의 작업 버튼)</h2>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">${S.tasks.map(t=>`<span class="tag" style="font-size:14px;padding:6px 10px">${({item:'📦 ',multi:'📦+ ',memo:'📝 ',sub:'▾ '})[t.kind]||''}${esc(t.name)} <a href="#" data-act="deltask" data-id="${t.id}" style="color:var(--red);text-decoration:none;margin-left:4px">✕</a></span>`).join('')||'<span class="sub">작업이 없습니다</span>'}</div>
       <input id="tn" placeholder="새 작업 이름 (예: 검수)">
       <select id="tk"><option value="">일반 작업</option><option value="item">📦 품목 1개 선택 + 수량</option><option value="multi">📦+ 품목 여러 개 선택 + 수량</option><option value="memo">📝 특이사항 입력</option><option value="sub">▾ 세부 작업 선택</option></select>
@@ -421,7 +478,7 @@ async function startTask(body,soft){
   try{if(!(await confirmJob(soft)))return;await api('POST','/api/task',body);closeSheet();await refresh()}
   catch(er){alert(er.message);refresh().catch(()=>{})}
 }
-function logout(){token=null;S=null;ITEMS=null;closeSheet();try{localStorage.removeItem(TKEY)}catch(e){}ui.msg='';ui.err=false;render()}
+function logout(){token=null;S=null;ITEMS=null;closeSheet();try{localStorage.removeItem(TKEY)}catch(e){}ui.msg='';ui.err=false;render();loadRecruit()}
 function setMsg(m,err){ui.msg=m;ui.err=!!err;const e=$('#msg');if(e){e.textContent=m;e.className='msg '+(err?'err':'ok')}}
 async function login(body){
   try{const r=await api('POST','/api/login',body);token=r.token;try{localStorage.setItem(TKEY,token)}catch(e){}
@@ -501,6 +558,11 @@ document.addEventListener('click',async e=>{
   else if(act==='qskip'){closeSheet();askSheet._res({skip:true})}
   else if(act==='qcancel'){closeSheet();askSheet._res(null)}
   else if(act==='closesheet')closeSheet();
+  else if(act==='apply')openApply();
+  else if(act==='submitapply')submitApply();
+  else if(act==='delapp'){if(confirm('이 지원 내역을 삭제할까요? 되돌릴 수 없습니다.'))run(()=>api('DELETE','/api/admin/applications/'+id))}
+  else if(act==='saverecruit'){const body={open:$('#rco').checked,title:$('#rct').value,desc:$('#rcd').value};run(()=>api('PUT','/api/admin/recruit',body),'공고를 저장했습니다.')}
+  else if(act==='copyapply'){navigator.clipboard.writeText(location.origin+'/?apply=1').then(()=>alert('지원 링크를 복사했어요.'),()=>alert('복사하지 못했어요. 링크를 길게 눌러 복사해 주세요.'))}
   else if(act==='install'&&deferredInstall){deferredInstall.prompt();await deferredInstall.userChoice.catch(()=>{});deferredInstall=null;render()}
   else if(act==='gtab'){ui.guideTab=id;render()}
   else if(act==='instoff'){try{localStorage.setItem('bp_install_off','1')}catch(er){}render()}
@@ -558,14 +620,17 @@ document.addEventListener('input',e=>{ // 품목 검색: 입력할 때마다 목
   const q=e.target.value.trim().toLowerCase();
   document.querySelectorAll('.itlist .it').forEach(el=>{el.hidden=!!q&&!el.dataset.s.includes(q)});
 });
-document.addEventListener('change',e=>{if(e.target.id==='mon'&&e.target.value){ui.month=e.target.value;render()}});
+document.addEventListener('change',e=>{
+  if(e.target.id==='mon'&&e.target.value){ui.month=e.target.value;render()}
+  else if(e.target.classList.contains('appst'))run(()=>api('PATCH','/api/admin/applications/'+e.target.dataset.id,{status:e.target.value}));   // 지원자 상태 변경
+});
 document.addEventListener('keydown',e=>{
   if(e.key!=='Enter')return;
   if(e.target.id==='lp'||e.target.id==='ln')login({name:$('#ln').value,pin:$('#lp').value});
   else if(e.target.id==='ap')login({admin:true,pin:$('#ap').value});
 });
 
-if(token)refresh().catch(()=>{token=null;render()});else render();
+if(token)refresh().catch(()=>{token=null;render();loadRecruit()});else{render();loadRecruit()}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
