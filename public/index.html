@@ -91,6 +91,7 @@ const fmtMin=m=>`${Math.floor(m/60)}시간 ${m%60}분`;
 let token=(()=>{try{return localStorage.getItem(TKEY)}catch(e){return null}})();
 let S=null;                       // 서버에서 받은 상태
 let ui={tab:'today',month:ymd(new Date()).slice(0,7),msg:'',err:false,busy:false};
+if(new URLSearchParams(location.search).get('tab')==='apps')ui.tab='apps';   // 알림을 눌러 들어오면 지원자 화면
 
 async function api(method,url,body){
   const r=await fetch(url,{method,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined});
@@ -132,6 +133,7 @@ function render(){
   if(!token||!S){a.innerHTML=loginView();return}
   a.innerHTML=S.role==='admin'?adminView():workerView();
   tick();tickSeg();
+  if($('#pushinfo'))updatePushUi();
 }
 /* ---------- 설치 안내 (홈 화면에 추가) ---------- */
 let deferredInstall=null;
@@ -170,6 +172,41 @@ function loginView(){
   ${RECRUIT&&RECRUIT.open?`<div class="card inst"><h2>🙋 ${esc(RECRUIT.title)}</h2><div class="sub" style="margin-bottom:10px">${esc(RECRUIT.desc)}</div><button style="width:100%" data-act="apply">알바 지원하기</button></div>`:''}
   <div class="msg ${ui.err?'err':'ok'}">${esc(ui.msg)}</div>`;
 }
+/* ---------- 푸시 알림 (관리자 폰) ---------- */
+const b64ToU8=s=>{const b=(s+'='.repeat((4-s.length%4)%4)).replace(/-/g,'+').replace(/_/g,'/'),r=atob(b);return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))};
+// 서비스 워커가 준비될 때까지 최대 8초만 기다림 (등록에 실패하면 영원히 안 끝나는 것을 막음)
+const swReady=()=>Promise.race([navigator.serviceWorker.ready,new Promise((_,rej)=>setTimeout(()=>rej(new Error('앱이 아직 준비되지 않았어요. 새로고침한 뒤 다시 눌러 주세요.')),8000))]);
+async function updatePushUi(){
+  const info=$('#pushinfo'),btns=$('#pushbtns');if(!info)return;
+  const set=(t,h='')=>{if($('#pushinfo')){$('#pushinfo').innerHTML=t;$('#pushbtns').innerHTML=h}};
+  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent);
+  if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window))
+    return set(ios&&!isStandalone()?'📱 아이폰은 먼저 <b>홈 화면에 앱으로 추가</b>한 뒤, 홈 화면의 🌸 봄펀치로 열어서 켜야 해요. (로그인 화면 맨 위 설치 안내 참고)':'이 브라우저는 푸시 알림을 지원하지 않아요. 크롬(안드로이드)이나 홈 화면에 추가한 앱에서 열어 주세요.');
+  if(Notification.permission==='denied')return set('🚫 알림이 차단돼 있어요. 주소창 옆 자물쇠(또는 폰 설정)에서 이 사이트의 <b>알림을 허용</b>으로 바꾼 뒤 다시 열어 주세요.');
+  let sub=null;try{sub=await (await swReady()).pushManager.getSubscription()}catch(e){}
+  if(sub)set('✅ 이 폰은 알림이 <b>켜져 있어요</b>.','<button data-act="pushtest">테스트 알림 보내기</button><button class="ghost" data-act="pushoff">끄기</button>');
+  else set('이 폰은 알림이 꺼져 있어요.','<button data-act="pushon">🔔 알림 켜기</button>');
+}
+async function pushOn(){
+  if(await Notification.requestPermission()!=='granted')throw new Error('알림 권한을 허용해 주세요.');
+  const reg=await swReady();
+  const {publicKey}=await api('GET','/api/admin/push/key');
+  const sub=(await reg.pushManager.getSubscription())||await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64ToU8(publicKey)});
+  await api('POST','/api/admin/push/subscribe',{subscription:sub.toJSON()});
+}
+async function pushOff(){
+  const sub=await (await swReady()).pushManager.getSubscription();
+  if(sub){await api('POST','/api/admin/push/unsubscribe',{endpoint:sub.endpoint});await sub.unsubscribe()}
+}
+async function pushTest(){
+  const r=await api('POST','/api/admin/push/test');
+  if(!r.sent)throw new Error('알림을 보내지 못했어요. 알림을 껐다가 다시 켜 보세요.');
+}
+// 알림을 눌렀을 때 이미 열려 있는 앱을 지원자 화면으로
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',e=>{
+  if(e.data&&e.data.tab==='apps'&&S&&S.role==='admin'){ui.tab='apps';refresh().catch(()=>{})}
+});
+
 /* ---------- 알바 지원 ---------- */
 let RECRUIT=null;   // 모집 공고 (로그인 없이 불러옴)
 async function loadRecruit(){
@@ -345,7 +382,10 @@ function adminView(){
   if(ui.tab==='settings'){
     const s=S.settings;
     const rc=S.recruit;
-    body=`<div class="card"><h2>🙋 알바 모집 공고</h2>
+    body=`<div class="card"><h2>🔔 새 지원 알림 (이 폰)</h2>
+      <div class="sub" id="pushinfo">확인 중…</div><div class="row" id="pushbtns" style="margin-top:8px"></div>
+      <div class="sub" style="margin-top:8px">알림을 켠 기기 ${S.pushCount}대 · 새 알바 지원이 오면 폰 화면에 알림이 떠요 (전화번호는 알림에 나오지 않아요).</div></div>
+      <div class="card"><h2>🙋 알바 모집 공고</h2>
       <label class="agree"><input type="checkbox" id="rco" ${rc.open?'checked':''}><span>모집 중 (끄면 지원 버튼이 사라져요)</span></label>
       <input id="rct" maxlength="40" value="${esc(rc.title)}" placeholder="공고 제목">
       <textarea id="rcd" rows="3" maxlength="300" placeholder="안내 문구">${esc(rc.desc)}</textarea>
@@ -389,7 +429,7 @@ function tickSeg(){
 setInterval(tickSeg,1000);
 setInterval(tick,1000);
 setInterval(()=>{ // 관리자 '오늘' 화면은 입력 중이 아닐 때 자동 새로고침
-  if(S&&S.role==='admin'&&ui.tab==='today'&&!document.activeElement.matches('input,select'))refresh().catch(()=>{});
+  if(S&&S.role==='admin'&&(ui.tab==='today'||ui.tab==='apps')&&!document.activeElement.matches('input,select,textarea'))refresh().catch(()=>{});
 },30000);
 
 /* ---------- 동작 ---------- */
@@ -524,7 +564,7 @@ function downloadItemCSV(){
 }
 async function run(fn,okMsg){
   try{await fn();ui.msg=okMsg||'';ui.err=false;await refresh()}
-  catch(e){ui.msg=e.message;ui.err=true;render();if(ui.tab!=='settings')alert(e.message)}
+  catch(e){ui.msg=e.message;ui.err=true;render();if(ui.tab!=='settings'||/^push/.test(fn.name))alert(e.message)}   // 설정 화면에서도 알림 오류는 바로 보이게
 }
 
 document.addEventListener('click',async e=>{
@@ -558,6 +598,9 @@ document.addEventListener('click',async e=>{
   else if(act==='qskip'){closeSheet();askSheet._res({skip:true})}
   else if(act==='qcancel'){closeSheet();askSheet._res(null)}
   else if(act==='closesheet')closeSheet();
+  else if(act==='pushon')run(pushOn,'알림을 켰어요.');
+  else if(act==='pushoff')run(pushOff,'알림을 껐어요.');
+  else if(act==='pushtest')run(pushTest,'테스트 알림을 보냈어요. 잠시 뒤 폰에 뜨는지 확인하세요.');
   else if(act==='apply')openApply();
   else if(act==='submitapply')submitApply();
   else if(act==='delapp'){if(confirm('이 지원 내역을 삭제할까요? 되돌릴 수 없습니다.'))run(()=>api('DELETE','/api/admin/applications/'+id))}

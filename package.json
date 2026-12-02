@@ -5,5 +5,5 @@
   "main": "server.js",
   "scripts": { "start": "node server.js" },
   "engines": { "node": ">=18" },
-  "dependencies": { "pg": "^8.11.3" }
+  "dependencies": { "pg": "^8.11.3", "web-push": "^3.6.7" }
 }

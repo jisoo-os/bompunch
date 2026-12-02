@@ -7,6 +7,8 @@ const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const PUBLIC = path.join(__dirname, 'public');
 const TOKEN_TTL = 14 * 24 * 3600 * 1000;
 
+const webpush = require('web-push');
+
 let pool = null;
 if (process.env.DATABASE_URL) {
   const { Pool } = require('pg');
@@ -45,6 +47,9 @@ async function loadDb() {
   if (!db.items) { db.items = []; changed = true; }
   if (!db.settings.tasks) { db.settings.tasks = DEFAULT_TASKS.map(n => Object.assign(newTask(n), TASK_META[n] || {})); changed = true; } // 기존 데이터에도 기본 작업 목록 추가
   db.settings.tasks.forEach(t => { if (!('kind' in t)) { Object.assign(t, { kind: '' }, TASK_META[t.name] || {}); changed = true; } }); // 이전 버전 작업에 종류 부여
+  if (!db.pushSubs) { db.pushSubs = []; changed = true; }
+  if (!db.settings.vapid) { db.settings.vapid = webpush.generateVAPIDKeys(); changed = true; } // 푸시 알림용 서버 키 (처음 한 번만 만들고 보관)
+  webpush.setVapidDetails(process.env.PUBLIC_URL || 'https://bompunch.onrender.com', db.settings.vapid.publicKey, db.settings.vapid.privateKey);
   if (!db.applications) { db.applications = []; changed = true; }
   if (!db.settings.recruit) { db.settings.recruit = { open: true, title: '봄찬 물류 알바 모집', desc: '근무지·시간·시급은 지원해 주시면 문자나 전화로 안내드려요.' }; changed = true; }
   if (purgeApps()) changed = true;
@@ -103,6 +108,19 @@ async function sendSms(text) {
     return r.ok ? 'sent' : 'failed';
   } catch (e) { console.error('sms error', e.name); return 'failed'; }
 }
+// 관리자 폰에 푸시 알림 보내기. 만료된 기기(404/410)는 목록에서 지움
+async function sendPush(payload) {
+  const subs = db.pushSubs.slice(); let ok = 0, dropped = false;
+  await Promise.all(subs.map(async s => {
+    try { await webpush.sendNotification(s, JSON.stringify(payload), { TTL: 86400, timeout: 10000 }); ok++; }
+    catch (e) {
+      if (e.statusCode === 404 || e.statusCode === 410) { db.pushSubs = db.pushSubs.filter(x => x.endpoint !== s.endpoint); dropped = true; }
+      else console.error('push failed', e.statusCode || e.code);
+    }
+  }));
+  if (dropped) await save();
+  return ok;
+}
 const closeSeg = (r, t) => { const s = (r.segments || []).find(x => !x.end); if (s) s.end = t; };
 const hasJob = s => !!(s && (s.item || s.items || s.memo !== undefined)); // 수량이나 특이사항을 적는 작업
 // 수량·특이사항을 저장할 대상: 지금 하는 작업, 휴게 중이면 쉬기 직전 작업
@@ -118,7 +136,7 @@ const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) th
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, applications: db.applications, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, applications: db.applications, pushCount: db.pushSubs.length, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
   return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: pubWorker(me), records: db.records.filter(r => r.wid === me.id) };
 }
@@ -151,7 +169,9 @@ async function api(req, url, body, ip) {
     db.applications.push(app);
     const fmt = phone.length === 11 ? `${phone.slice(0, 3)}-${phone.slice(3, 7)}-${phone.slice(7)}` : `${phone.slice(0, 3)}-${phone.slice(3, 6)}-${phone.slice(6)}`;
     app.sms = await sendSms(`[봄펀치] 알바 지원 ${name} ${fmt}${days ? ' / ' + days.slice(0, 30) : ''}`); // 문자가 실패해도 지원은 접수됨
-    await save(); return { ok: true };
+    await save();
+    sendPush({ title: '🙋 새 알바 지원', body: `${name}님이 지원했어요${days ? ' · ' + days.slice(0, 30) : ''}`, tab: 'apps' }).catch(() => {}); // 잠금 화면에 보이므로 전화번호는 넣지 않음
+    return { ok: true };
   }
   const m = /^Bearer (.+)$/.exec(req.headers.authorization || ''); const auth = m && verify(m[1]);
   if (!auth) throw E(401, '로그인이 필요합니다.');
@@ -281,6 +301,17 @@ async function api(req, url, body, ip) {
     }
     await save(); return {};
   }
+  if (route === 'GET /api/admin/push/key') return { publicKey: db.settings.vapid.publicKey, count: db.pushSubs.length };
+  if (route === 'POST /api/admin/push/subscribe') { // 이 기기에서 알림 받기
+    const s = body.subscription, k = s && s.keys;
+    if (!s || typeof s.endpoint !== 'string' || !/^https:\/\//.test(s.endpoint) || s.endpoint.length > 600 || !k || typeof k.p256dh !== 'string' || typeof k.auth !== 'string') throw E(400, '알림 정보가 올바르지 않습니다.');
+    db.pushSubs = db.pushSubs.filter(x => x.endpoint !== s.endpoint);
+    db.pushSubs.push({ endpoint: s.endpoint, keys: { p256dh: k.p256dh, auth: k.auth } });
+    if (db.pushSubs.length > 10) db.pushSubs = db.pushSubs.slice(-10); // 기기는 최대 10대
+    await save(); return { count: db.pushSubs.length };
+  }
+  if (route === 'POST /api/admin/push/unsubscribe') { db.pushSubs = db.pushSubs.filter(x => x.endpoint !== body.endpoint); await save(); return { count: db.pushSubs.length }; }
+  if (route === 'POST /api/admin/push/test') return { sent: await sendPush({ title: '🔔 봄펀치 알림 테스트', body: '이 알림이 보이면 새 알바 지원도 이렇게 알려드려요.', tab: 'apps' }) };
   if (route === 'PUT /api/admin/recruit') { // 모집 공고
     const r = db.settings.recruit;
     if (body.open != null) r.open = !!body.open;
