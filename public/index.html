@@ -255,7 +255,7 @@ function openApply(){
 async function submitApply(){
   const btn=$('#apbtn');btn.disabled=true;
   try{
-    await api('POST','/api/apply',{name:$('#apn').value,phone:$('#app').value,days:$('#apd').value,note:$('#apm').value,hp:$('#aph').value,agree:$('#apg').checked});
+    await api('POST','/api/apply',{name:$('#apn').value,phone:normPhone($('#app').value),days:$('#apd').value,note:$('#apm').value,hp:$('#aph').value,agree:$('#apg').checked});
     sheetEl().innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="shh"><b>🙌 지원이 접수됐어요</b></div>
       <div style="margin:6px 0 14px;line-height:1.6">지원해 주셔서 감사합니다.<br>확인한 뒤 남겨 주신 번호로 연락드릴게요.</div>
       <button style="width:100%" data-act="closesheet">확인</button></div>`;
@@ -685,6 +685,15 @@ document.addEventListener('click',async e=>{
     if($('#sp').value)body.adminPin=$('#sp').value;
     run(()=>api('PUT','/api/admin/settings',body),'저장했습니다.');
   }
+});
+// 지원 연락처: 전각 숫자(０１０)는 바로 일반 숫자로 바꾸고, 입력을 마치면 010-0000-0000 모양으로 정리
+const normPhone=v=>{let d=String(v||'').normalize('NFKC').replace(/\D/g,'');if(/^82/.test(d))d=d.replace(/^820?/,'0');return d};
+const fmtPhone=d=>d.length>7?`${d.slice(0,3)}-${d.slice(3,d.length-4)}-${d.slice(-4)}`:d.length>3?`${d.slice(0,3)}-${d.slice(3)}`:d;
+document.addEventListener('input',e=>{
+  if(e.target.id==='app'&&/[０-９]/.test(e.target.value))e.target.value=e.target.value.normalize('NFKC');
+});
+document.addEventListener('focusout',e=>{
+  if(e.target.id==='app'&&e.target.value.trim()){const d=normPhone(e.target.value);if(d.length>=10&&d.length<=11)e.target.value=fmtPhone(d)}
 });
 document.addEventListener('input',e=>{ // 품목 검색: 입력할 때마다 목록을 걸러 보여줌
   if(e.target.id!=='isearch')return;

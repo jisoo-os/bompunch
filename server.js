@@ -90,6 +90,13 @@ const TASK_META = { '선작업': { kind: 'item' }, '밀크런': { kind: 'multi' 
 const APP_STATUS = ['new', 'contacted', 'hired', 'hold'];
 const APP_KEEP_DAYS = 180; // 지원자 정보 보관 기간 (지원 화면의 동의 문구와 같아야 함)
 function purgeApps() { const lim = Date.now() - APP_KEEP_DAYS * 864e5, n = db.applications.length; db.applications = db.applications.filter(a => a.at > lim); return n !== db.applications.length; }
+// 전화번호: 전각 숫자(０１０)를 일반 숫자로, 숫자만 남기고, +82 10… 형식은 010…으로 바꿈
+const normPhone = v => { let d = String(v || '').normalize('NFKC').replace(/\D/g, ''); if (/^82/.test(d)) d = d.replace(/^820?/, '0'); return d; };
+function phoneError(d) {
+  if (d.length < 10) return `연락처 숫자가 모자라요. (지금 ${d.length}자리 · 예: 010-1234-5678)`;
+  if (d.length > 11) return `연락처 숫자가 너무 많아요. (지금 ${d.length}자리 · 예: 010-1234-5678)`;
+  return '010으로 시작하는 휴대폰 번호를 입력해 주세요. (예: 010-1234-5678)';
+}
 const applyHits = new Map();
 function applyLimit(ip) { const now = Date.now(), a = (applyHits.get(ip) || []).filter(t => now - t < 3600e3); if (a.length >= 15) throw E(429, '잠시 뒤에 다시 시도해 주세요.'); a.push(now); applyHits.set(ip, a); }
 // 문자 발송 (솔라피). 환경 변수 SOLAPI_API_KEY, SOLAPI_API_SECRET, SMS_FROM(등록된 발신번호), NOTIFY_PHONE(받는 번호)이 모두 있어야 보냄
@@ -157,10 +164,10 @@ async function api(req, url, body, ip) {
     applyLimit(ip);
     if (body.hp) return { ok: true }; // 봇이 채우는 숨은 칸: 조용히 무시
     if (!db.settings.recruit.open) throw E(409, '지금은 모집 중이 아닙니다.');
-    const name = String(body.name || '').trim(), phone = String(body.phone || '').replace(/\D/g, '');
+    const name = String(body.name || '').trim(), phone = normPhone(body.phone);
     const days = String(body.days || '').trim(), note = String(body.note || '').trim();
     if (!name || name.length > 20) throw E(400, '이름을 20자 이내로 입력해 주세요.');
-    if (!/^01[016789]\d{7,8}$/.test(phone)) throw E(400, '연락처를 010으로 시작하는 휴대폰 번호로 입력해 주세요.');
+    if (!/^01[016789]\d{7,8}$/.test(phone)) throw E(400, phoneError(phone));
     if (days.length > 100 || note.length > 300) throw E(400, '내용이 너무 깁니다.');
     if (body.agree !== true) throw E(400, '개인정보 수집·이용에 동의해 주세요.');
     purgeApps();
