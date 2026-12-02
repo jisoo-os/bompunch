@@ -1,5 +1,5 @@
 'use strict';
-const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), zlib = require('zlib');
 
 const PORT = process.env.PORT || 3000;
 const SECRET = process.env.SECRET || crypto.randomBytes(32).toString('hex'); // 미설정 시 재시작하면 로그인이 풀림
@@ -354,7 +354,12 @@ function serveStatic(req, res, url) {
   let p = decodeURIComponent(url.pathname); if (p === '/') p = '/index.html';
   const f = path.join(PUBLIC, path.normalize(p));
   if (!f.startsWith(PUBLIC + path.sep) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { res.writeHead(404); return res.end('Not found'); }
-  res.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream', 'cache-control': (p === '/sw.js' || p.endsWith('.html')) ? 'no-cache' : 'public, max-age=300' });
+  const ext = path.extname(f), headers = { 'content-type': TYPES[ext] || 'application/octet-stream', 'cache-control': (p === '/sw.js' || p.endsWith('.html')) ? 'no-cache' : 'public, max-age=300' };
+  if (TYPES[ext] && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) { // 글자 파일은 압축해서 보내 폰에서 더 빨리 받게 함
+    res.writeHead(200, { ...headers, 'content-encoding': 'gzip', vary: 'Accept-Encoding' });
+    return fs.createReadStream(f).pipe(zlib.createGzip()).pipe(res);
+  }
+  res.writeHead(200, headers);
   fs.createReadStream(f).pipe(res);
 }
 const server = http.createServer(async (req, res) => {
