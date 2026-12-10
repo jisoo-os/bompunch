@@ -5,6 +5,9 @@ const PORT = process.env.PORT || 3000;
 const SECRET = process.env.SECRET || crypto.randomBytes(32).toString('hex'); // 미설정 시 재시작하면 로그인이 풀림
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const PUBLIC = path.join(__dirname, 'public');
+const PHOTO_DIR = path.join(path.dirname(DATA_FILE), 'photos'); // DB 없이(로컬 시험) 돌릴 때만 씀
+const PHOTO_KEEP_DAYS = 90; // 작업 사진 보관 기간 (무료 DB 용량 때문에)
+const PHOTO_MAX = 4.5e6, PHOTOS_PER_TASK = 10;
 const TOKEN_TTL = 14 * 24 * 3600 * 1000;
 
 const webpush = require('web-push');
@@ -40,6 +43,7 @@ async function loadDb() {
   let d = null;
   if (pool) {
     await pool.query('create table if not exists kv (k text primary key, v jsonb not null)');
+    await pool.query('create table if not exists photos (id text primary key, rid text not null, created_at bigint not null, mime text not null, data bytea not null)'); // 작업 사진
     const r = await pool.query("select v from kv where k='db'"); d = r.rows[0] && r.rows[0].v;
   } else if (fs.existsSync(DATA_FILE)) d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
   db = d || { settings: { name: '봄찬', lat: null, lng: null, radius: 150, minWage: 10320, adminPin: hashPin(process.env.ADMIN_PIN || '0000') }, workers: [], records: [] };
@@ -81,6 +85,35 @@ async function loadDb() {
   }
   if (!db.runsAt) { db.runsAt = { milkrun: db.milkrunsAt || null, growth: null }; changed = true; }
   if (changed) save();
+}
+/* ---------- 작업 사진 (DB 의 photos 표, 로컬 시험 때는 파일) ---------- */
+async function putPhoto(id, rid, mime, buf) {
+  if (pool) return pool.query('insert into photos(id,rid,created_at,mime,data) values($1,$2,$3,$4,$5)', [id, rid, Date.now(), mime, buf]);
+  await fs.promises.mkdir(PHOTO_DIR, { recursive: true });
+  await fs.promises.writeFile(path.join(PHOTO_DIR, id), buf); await fs.promises.writeFile(path.join(PHOTO_DIR, id + '.mime'), mime);
+}
+async function getPhoto(id) {
+  if (pool) { const r = await pool.query('select mime, data from photos where id=$1', [id]); return r.rows[0] || null; }
+  try { return { mime: await fs.promises.readFile(path.join(PHOTO_DIR, id + '.mime'), 'utf8'), data: await fs.promises.readFile(path.join(PHOTO_DIR, id)) }; } catch { return null; }
+}
+async function delPhotos(ids) {
+  if (!ids.length) return;
+  if (pool) return pool.query('delete from photos where id = any($1)', [ids]);
+  for (const id of ids) { await fs.promises.rm(path.join(PHOTO_DIR, id), { force: true }); await fs.promises.rm(path.join(PHOTO_DIR, id + '.mime'), { force: true }); }
+}
+const photoIdsOf = recs => recs.flatMap(r => (r.segments || []).flatMap(s => (s.photos || []).map(p => p.id)));
+async function purgePhotos() { // 보관 기간이 지난 사진 정리
+  const lim = Date.now() - PHOTO_KEEP_DAYS * 864e5, old = [];
+  db.records.forEach(r => (r.segments || []).forEach(s => { if (s.photos) { s.photos.forEach(p => { if (p.at <= lim) old.push(p.id); }); s.photos = s.photos.filter(p => p.at > lim); } }));
+  if (old.length) { await delPhotos(old); await save(); }
+  if (pool) await pool.query('delete from photos where created_at < $1', [lim]);
+}
+// 올린 파일이 진짜 사진인지 앞부분으로 확인
+function sniffImage(b) {
+  if (b.length > 3 && b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'image/jpeg';
+  if (b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))) return 'image/png';
+  if (b.length > 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
 }
 let chain = Promise.resolve();
 function save() {
@@ -180,7 +213,7 @@ function state(auth) {
 }
 
 /* ---------- API ---------- */
-async function api(req, url, body, ip) {
+async function api(req, url, body, ip, raw) {
   const route = `${req.method} ${url.pathname}`;
   if (route === 'POST /api/login') {
     throttle(ip);
@@ -304,6 +337,29 @@ async function api(req, url, body, ip) {
     target.memo = memo; await save(); return {};
   }
   if (route === 'GET /api/items') return { items: db.items };
+  if (route === 'POST /api/photos') { // 밀크런·그로스 작업 사진 올리기 (본문은 사진 파일 그대로)
+    if (auth.role !== 'worker') throw E(403, '직원 계정만 사용할 수 있습니다.');
+    const rid = url.searchParams.get('rid'), start = Number(url.searchParams.get('start'));
+    const rec = db.records.find(r => r.id === rid && r.wid === auth.wid); if (!rec) throw E(404, '근무 기록을 찾을 수 없습니다.');
+    if (rec.out && Date.now() - rec.out > 12 * 3600e3) throw E(409, '퇴근한 지 오래된 기록에는 사진을 올릴 수 없습니다.');
+    const seg = (rec.segments || []).find(s => s.start === start); if (!seg || !seg.run) throw E(404, '사진을 올릴 작업을 찾을 수 없습니다.');
+    seg.photos = seg.photos || [];
+    if (seg.photos.length >= PHOTOS_PER_TASK) throw E(400, `사진은 작업마다 ${PHOTOS_PER_TASK}장까지 올릴 수 있습니다.`);
+    const mime = sniffImage(raw); if (!mime) throw E(400, '사진 파일만 올릴 수 있습니다.');
+    const id = 'p' + crypto.randomBytes(8).toString('hex');
+    await putPhoto(id, rec.id, mime, raw);
+    seg.photos.push({ id, at: Date.now() }); await save(); return { id, count: seg.photos.length };
+  }
+  const pm = /^(GET|DELETE) \/api\/photos\/(p[0-9a-f]{16})$/.exec(route);
+  if (pm) { // 사진 보기·지우기: 관리자 또는 올린 본인
+    const id = pm[2], rec = db.records.find(r => (r.segments || []).some(s => (s.photos || []).some(p => p.id === id)));
+    if (!rec) throw E(404, '사진을 찾을 수 없습니다.');
+    if (auth.role !== 'admin' && rec.wid !== auth.wid) throw E(403, '권한이 없습니다.');
+    if (pm[1] === 'GET') { const p = await getPhoto(id); if (!p) throw E(404, '사진을 찾을 수 없습니다.'); return { __file: p }; }
+    if (auth.role !== 'admin' && rec.out && Date.now() - rec.out > 12 * 3600e3) throw E(409, '오래된 사진은 관리자만 지울 수 있습니다.');
+    rec.segments.forEach(s => { if (s.photos) s.photos = s.photos.filter(p => p.id !== id); });
+    await delPhotos([id]); await save(); return {};
+  }
   if (route === 'GET /api/milkruns') return { runs: upcomingRuns(url.searchParams.get('type') === 'growth' ? 'growth' : 'milkrun') };
 
   if (auth.role !== 'admin') throw E(403, '권한이 없습니다.');
@@ -340,7 +396,7 @@ async function api(req, url, body, ip) {
   }
   if ((mm = /^(PATCH|DELETE) \/api\/admin\/workers\/(\w+)$/.exec(route))) {
     const w = db.workers.find(x => x.id === mm[2]); if (!w) throw E(404, '직원을 찾을 수 없습니다.');
-    if (mm[1] === 'DELETE') { db.workers = db.workers.filter(x => x !== w); db.records = db.records.filter(r => r.wid !== w.id); }
+    if (mm[1] === 'DELETE') { const gone = db.records.filter(r => r.wid === w.id); db.workers = db.workers.filter(x => x !== w); db.records = db.records.filter(r => r.wid !== w.id); await delPhotos(photoIdsOf(gone)); }
     else {
       if (body.pin != null) { if (!validPin(body.pin)) throw E(400, 'PIN은 숫자 4~8자리입니다.'); w.pin = hashPin(body.pin); }
       if (body.wage != null) { const x = parseInt(body.wage, 10); if (!(x > 0)) throw E(400, '시급을 확인하세요.'); w.wage = x; }
@@ -399,7 +455,8 @@ async function api(req, url, body, ip) {
     await save(); return {};
   }
   if ((mm = /^DELETE \/api\/admin\/records\/(\w+)$/.exec(route))) {
-    db.records = db.records.filter(r => r.id !== mm[1]); await save(); return {};
+    const gone = db.records.filter(r => r.id === mm[1]);
+    db.records = db.records.filter(r => r.id !== mm[1]); await save(); await delPhotos(photoIdsOf(gone)); return {}; // 기록의 사진도 함께 지움
   }
   if (route === 'PUT /api/admin/settings') {
     const s = db.settings;
@@ -433,14 +490,24 @@ const server = http.createServer(async (req, res) => {
   if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
   const send = (c, o) => { res.writeHead(c, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(o)); };
   try {
-    let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e5) throw E(413, '요청이 너무 큽니다.'); }
-    let body = {}; if (raw) { try { body = JSON.parse(raw); } catch { throw E(400, '잘못된 요청입니다.'); } }
+    const isPhoto = req.method === 'POST' && url.pathname === '/api/photos'; // 사진은 본문이 파일 그대로이고 더 큼
+    const chunks = []; let size = 0;
+    for await (const c of req) { size += c.length; if (size > (isPhoto ? PHOTO_MAX : 1e5)) throw E(413, isPhoto ? '사진이 너무 큽니다.' : '요청이 너무 큽니다.'); chunks.push(c); }
+    const raw = Buffer.concat(chunks);
+    let body = {}; if (!isPhoto && raw.length) { try { body = JSON.parse(raw.toString('utf8')); } catch { throw E(400, '잘못된 요청입니다.'); } }
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0].trim();
-    send(200, await api(req, url, body, ip));
+    const out = await api(req, url, body, ip, raw);
+    if (out && out.__file) { res.writeHead(200, { 'content-type': out.__file.mime, 'cache-control': 'private, max-age=86400' }); return res.end(out.__file.data); }
+    send(200, out);
   } catch (e) {
     if (!e.status) console.error(e);
+    if (e.status === 413) res.setHeader('connection', 'close'); // 다 받지 않은 본문이 남은 연결은 다시 쓰지 않게
     send(e.status || 500, { error: e.status ? e.message : '서버 오류가 발생했습니다.' });
   }
 });
-loadDb().then(() => server.listen(PORT, () => console.log('bompunch on :' + PORT, pool ? '(postgres)' : '(file)')))
+loadDb().then(() => {
+  server.listen(PORT, () => console.log('bompunch on :' + PORT, pool ? '(postgres)' : '(file)'));
+  const tidy = () => purgePhotos().catch(e => console.error('photo purge failed', e.message));
+  tidy(); setInterval(tidy, 6 * 3600e3); // 90일 지난 사진은 6시간마다 정리
+})
   .catch(e => { console.error(e); process.exit(1); });
