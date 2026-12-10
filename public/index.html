@@ -73,6 +73,10 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .wake{opacity:0;margin-top:10px;animation:show .4s 5s forwards}   /* 5초 넘게 걸릴 때만 안내 */
 .updbar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:60;max-width:536px;margin:0 auto;background:var(--g);color:#fff;border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 .updbar button{background:#fff;color:var(--gd)}
+.tag.mr{background:#dbeafe;color:#1d4ed8}.tag.gr{background:#f3e8ff;color:#7e22ce}
+.run.mr{border-left:5px solid #3b82f6}.run.gr{border-left:5px solid #a855f7}
+.runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
+.tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
 .run{border:1px solid var(--bd);border-radius:12px;padding:10px 12px;margin-bottom:8px;cursor:pointer}
 .run:active{border-color:var(--g);background:var(--bg)}
 .mrow{cursor:pointer}
@@ -270,6 +274,14 @@ async function submitApply(){
   }catch(er){btn.disabled=false;alert(er.message)}
 }
 // 작업별 누적 분: {이름: 분}
+// 관리자 설정: 밀크런·그로스 목록 카드 (종류별로 따로)
+function runCard(ty,list){
+  const rt=RT[ty],at=S.runsAt&&S.runsAt[ty];
+  return `<div class="card runcard ${rt.cls}"><h2>${rt.icon} ${rt.name} 목록 <span class="sub" style="font-weight:400">(헬퍼가 ${rt.name} 버튼에서 고름)</span></h2>
+    <div class="sub" style="margin-bottom:8px">${at?'마지막 등록 '+new Date(at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'아직 등록된 적이 없어요'} · ${rt.src}을 옮겨 옵니다.</div>
+    ${(list||[]).map(r=>`<div class="mrec"><div><b>${esc(r.center)}</b> <span class="sub">${runDate(r.date)} 상차</span><div class="sub">${r.items.map(i=>esc(i.name)+' '+i.qty.toLocaleString('ko-KR')+'개').join(', ')}${r.note?' · 📝 '+esc(r.note):''}</div></div></div>`).join('')||`<div class="sub">${rt.empty}</div>`}
+    ${(list||[]).length?`<button class="ghost sm" style="margin-top:8px" data-act="delruns" data-id="${ty}">${rt.name} 목록 모두 지우기</button>`:''}</div>`;
+}
 function taskTotals(records){
   const m={};
   records.forEach(r=>(r.segments||[]).forEach(s=>{
@@ -303,7 +315,7 @@ function memoCard(records,wm,title){
 // 관리자 화면의 "현재 작업" 설명
 function segDesc(s){
   const list=itemsOf(s);
-  let t=esc(s.name)+(s.run?` → ${esc(s.run.center)}`:'');
+  let t=(s.run?RT[segRunType(s.run)].icon+' ':'')+esc(s.name)+(s.run?` → ${esc(s.run.center)}`:'');
   if(list.length)t+=' / '+list.map(i=>esc(i.name)+(i.qty!=null?` (${i.qty}개)`:'')).join(', ');
   if(s.memo)t+=' / '+esc(s.memo.length>30?s.memo.slice(0,30)+'…':s.memo);
   if(s.resume)t+=` <span class="sub">(${esc(s.resume.name)} 중 잠시)</span>`;
@@ -319,10 +331,10 @@ function workerView(){
   const taskPanel=open?`<div class="card"><h2>지금 작업</h2>
     <div class="cur ${seg&&seg.task==='break'?'brk':''}">${seg?`${esc(seg.name)} · <span id="seg" data-start="${seg.start}">00:00:00</span>`:'<span class="sub">작업을 선택하면 시간이 측정됩니다</span>'}</div>
     ${seg&&seg.task==='break'&&seg.resume?`<button style="width:100%;min-height:60px;font-size:17px;margin-bottom:10px;background:var(--bl)" data-act="resume">▶ ${esc(seg.resume.name)}${seg.resume.run?' · '+esc(seg.resume.run.center):itemsOf(seg.resume).length?' · '+esc(itemLabel(itemsOf(seg.resume))):''} 이어서 하기</button>`:''}
-    ${itemsOf(seg).length?`<div class="itemrow">${seg.run?`<div style="margin-bottom:6px">🚚 <b>${esc(seg.run.center)}</b> <span class="sub">${runDate(seg.run.date)} 상차</span></div>`:''}${itemsOf(seg).map(i=>`<div class="qrow"><b>${esc(i.name)}${i.plan?`<div class="sub">계획 ${i.plan.toLocaleString('ko-KR')}개</div>`:''}</b><input class="qi" data-id="${i.id}" inputmode="numeric" placeholder="${i.plan?'계획 '+i.plan:'몇 개?'}" value="${i.qty??''}"></div>`).join('')}
+    ${itemsOf(seg).length?`<div class="itemrow">${seg.run?`<div style="margin-bottom:6px"><span class="tag ${RT[segRunType(seg.run)].cls}">${RT[segRunType(seg.run)].icon} ${RT[segRunType(seg.run)].name}</span> <b>${esc(seg.run.center)}</b> <span class="sub">${runDate(seg.run.date)} 상차</span></div>`:''}${itemsOf(seg).map(i=>`<div class="qrow"><b>${esc(i.name)}${i.plan?`<div class="sub">계획 ${i.plan.toLocaleString('ko-KR')}개</div>`:''}</b><input class="qi" data-id="${i.id}" inputmode="numeric" placeholder="${i.plan?'계획 '+i.plan:'몇 개?'}" value="${i.qty??''}"></div>`).join('')}
       <button data-act="saveqty" style="width:100%">수량 저장</button></div>`:''}
     ${seg&&seg.memo!==undefined?`<div class="itemrow"><textarea id="memo" rows="3" maxlength="500" placeholder="특이사항을 적어 주세요">${esc(seg.memo)}</textarea><button data-act="savememo" style="width:100%">특이사항 저장</button></div>`:''}
-    <div class="grid">${S.tasks.map(t=>`<button class="tk ${seg&&seg.task===t.id?'on':''}" data-act="task" data-id="${t.id}">${esc(t.name)}</button>`).join('')}
+    <div class="grid">${S.tasks.map(t=>`<button class="tk ${t.runs?RT[taskRunType(t)].cls:''} ${seg&&seg.task===t.id?'on':''}" data-act="task" data-id="${t.id}">${t.runs?RT[taskRunType(t)].icon+' ':''}${esc(t.name)}</button>`).join('')}
       <button class="tk brkb ${seg&&seg.task==='break'?'on':''}" data-act="task" data-id="break">☕ 휴게</button></div>
     ${seg?'<button class="ghost" style="width:100%;margin-top:8px" data-act="task" data-id="stop">작업 끝내기</button>':''}
   </div>`:'';
@@ -425,10 +437,7 @@ function adminView(){
     body=`<div class="card"><h2>🔔 새 지원 알림 (이 폰)</h2>
       <div class="sub" id="pushinfo">확인 중…</div><div class="row" id="pushbtns" style="margin-top:8px"></div>
       <div class="sub" style="margin-top:8px">알림을 켠 기기 ${S.pushCount}대 · 새 알바 지원이 오면 폰 화면에 알림이 떠요 (전화번호는 알림에 나오지 않아요).</div></div>
-      <div class="card"><h2>🚚 밀크런 목록 (헬퍼가 밀크런에서 고름)</h2>
-      <div class="sub" style="margin-bottom:8px">${S.milkrunsAt?`마지막 등록 ${new Date(S.milkrunsAt).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}`:'아직 등록된 적이 없어요'} · OPS 쿠팡 밀크런의 "나갈 밀크런"을 옮겨 옵니다.</div>
-      ${S.milkruns.map(r=>`<div class="mrec"><div><b>${esc(r.center)}</b> <span class="sub">${runDate(r.date)} 상차</span><div class="sub">${r.items.map(i=>esc(i.name)+' '+i.qty.toLocaleString('ko-KR')+'개').join(', ')}</div></div></div>`).join('')||'<div class="sub">지금 나갈 밀크런이 없어요.</div>'}
-      ${S.milkruns.length?'<button class="ghost sm" style="margin-top:8px" data-act="delruns">목록 모두 지우기</button>':''}</div>
+      ${runCard('milkrun',S.milkruns)}${runCard('growth',S.growths)}
       <div class="card"><h2>🙋 알바 모집 공고</h2>
       <label class="agree"><input type="checkbox" id="rco" ${rc.open?'checked':''}><span>모집 중 (끄면 지원 버튼이 사라져요)</span></label>
       <input id="rct" maxlength="40" value="${esc(rc.title)}" placeholder="공고 제목">
@@ -494,19 +503,24 @@ async function openItemSheet(t){
     <div class="sub" id="isel" style="margin-bottom:8px">${multi?'할 품목을 모두 눌러 선택하세요 (다시 누르면 해제)':'품목을 눌러 선택하세요'}</div>
     <button id="istart" style="width:100%" disabled data-act="startitem" data-id="${t.id}" data-multi="${multi?1:''}">시작</button></div>`;
 }
-// 밀크런: 등록된 밀크런(센터·상차일별)을 누르면 그 품목이 모두 선택된 채로 시작
+// 밀크런·그로스: 등록된 건(센터·상차일별)을 누르면 그 품목이 모두 선택된 채로 시작. 두 종류는 아이콘·색·목록을 따로
+const RT={milkrun:{icon:'🚚',name:'밀크런',cls:'mr',q:'어디로 가나요?',empty:'등록된 밀크런이 없어요.',src:'OPS PC 쿠팡 밀크런의 "나갈 밀크런"'},
+  growth:{icon:'📦',name:'그로스',cls:'gr',q:'어떤 건을 하나요?',empty:'준비할 그로스 건이 없어요.',src:'OPS 모바일 그로스 탭에서 준비완료 표시가 없는 건'}};
+const taskRunType=t=>t&&t.runs==='growth'?'growth':'milkrun';
+const segRunType=r=>r&&r.type==='growth'?'growth':'milkrun';
 const runDate=d=>{const x=new Date(d+'T00:00:00');return `${x.getMonth()+1}/${x.getDate()}(${'일월화수목금토'[x.getDay()]})`};
 async function openRunSheet(t){
   const s=sheetEl();
   s.innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="shh"><b>${esc(t.name)}</b><button class="ghost sm" data-act="closesheet">닫기</button></div><div class="sub">불러오는 중…</div></div>`;
-  let runs;try{runs=(await api('GET','/api/milkruns')).runs}catch(er){closeSheet();return alert(er.message)}
+  const ty=taskRunType(t),rt=RT[ty];
+  let runs;try{runs=(await api('GET','/api/milkruns?type='+ty)).runs}catch(er){closeSheet();return alert(er.message)}
   s.innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh">
-    <div class="shh"><b>🚚 ${esc(t.name)} · 어디로 가나요?</b><button class="ghost sm" data-act="closesheet">닫기</button></div>
-    <div class="qlist">${runs.map(r=>`<div class="run" data-act="pickrun" data-id="${t.id}" data-run="${r.id}">
-        <div class="shh" style="margin:0 0 4px"><b>${esc(r.center)}</b><span class="tag">${runDate(r.date)} 상차</span></div>
+    <div class="shh"><b>${rt.icon} ${esc(t.name)} · ${rt.q}</b><button class="ghost sm" data-act="closesheet">닫기</button></div>
+    <div class="qlist">${runs.map(r=>`<div class="run ${rt.cls}" data-act="pickrun" data-id="${t.id}" data-run="${r.id}">
+        <div class="shh" style="margin:0 0 4px"><b>${esc(r.center)}</b><span class="tag ${rt.cls}">${rt.icon} ${rt.name} · ${runDate(r.date)}</span></div>
         ${r.items.map(i=>`<div class="stat" style="padding:2px 0;font-size:14px"><span>${esc(i.name)}</span><b style="font-size:14px">${i.qty.toLocaleString('ko-KR')}개</b></div>`).join('')}
         ${r.note?`<div class="sub" style="margin-top:4px">📝 ${esc(r.note)}</div>`:''}</div>`).join('')
-      ||'<div class="sub" style="padding:12px 0">등록된 밀크런이 없어요. 아래 "직접 품목 고르기"로 시작하세요.</div>'}</div>
+      ||`<div class="sub" style="padding:12px 0">${rt.empty} 아래 "직접 품목 고르기"로 시작하세요.</div>`}</div>
     <button class="ghost" style="width:100%;margin-top:8px" data-act="manualitems" data-id="${t.id}">직접 품목 고르기</button></div>`;
 }
 function openSubSheet(t){
@@ -649,7 +663,7 @@ document.addEventListener('click',async e=>{
   else if(act==='resume')startTask({taskId:'resume'},true);
   else if(act==='pickrun')startTask({taskId:id,milkrunId:b.dataset.run});
   else if(act==='manualitems'){const t=S.tasks.find(x=>x.id===id);if(t)openItemSheet(t)}
-  else if(act==='delruns'){if(confirm('등록된 밀크런 목록을 모두 지울까요? (지난 근무 기록은 그대로 남습니다)'))run(()=>api('DELETE','/api/admin/milkruns'),'밀크런 목록을 지웠습니다.')}
+  else if(act==='delruns'){const rt=RT[id==='growth'?'growth':'milkrun'];if(confirm(`등록된 ${rt.name} 목록을 모두 지울까요? (지난 근무 기록은 그대로 남습니다)`))run(()=>api('DELETE','/api/admin/milkruns?type='+(id==='growth'?'growth':'milkrun')),rt.name+' 목록을 지웠습니다.')}
   else if(act==='qok'){
     let result;
     if($('#qmemo')){

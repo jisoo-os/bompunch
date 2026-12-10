@@ -70,6 +70,16 @@ async function loadDb() {
     db.settings.tasks.forEach(t => { if (t.name === '밀크런' && t.kind === 'multi') t.runs = true; });
     db.settings.taskVer = 4; changed = true;
   }
+  if (db.settings.taskVer === 4) { // 밀크런·그로스를 따로: 밀크런 버튼은 밀크런 목록, 새 그로스 버튼은 그로스 목록 (한 번만)
+    db.settings.tasks.forEach(t => { if (t.runs === true) t.runs = 'milkrun'; });
+    if (!db.settings.tasks.some(t => t.name === '그로스')) {
+      const i = db.settings.tasks.findIndex(t => t.name === '밀크런');
+      db.settings.tasks.splice(i < 0 ? db.settings.tasks.length : i + 1, 0, Object.assign(newTask('그로스'), TASK_META['그로스']));
+    }
+    db.milkruns.forEach(r => { if (!r.type) r.type = 'milkrun'; });
+    db.settings.taskVer = 5; changed = true;
+  }
+  if (!db.runsAt) { db.runsAt = { milkrun: db.milkrunsAt || null, growth: null }; changed = true; }
   if (changed) save();
 }
 let chain = Promise.resolve();
@@ -91,12 +101,14 @@ function throttle(ip) { const f = fails.get(ip); if (f && f.n >= 10 && Date.now(
 function fail(ip) { const f = fails.get(ip); if (!f || Date.now() - f.t > 15 * 60e3) fails.set(ip, { n: 1, t: Date.now() }); else f.n++; }
 const pubWorker = w => ({ id: w.id, name: w.name, wage: w.wage });
 const validPin = p => /^\d{4,8}$/.test(String(p));
-const DEFAULT_TASKS = ['롯데출고', '대신출고', '선작업', '밀크런', '용차 준비', '현장정비'];
+const DEFAULT_TASKS = ['롯데출고', '대신출고', '선작업', '밀크런', '그로스', '용차 준비', '현장정비'];
+// 밀크런과 그로스는 목록·버튼·기록을 따로 둠
+const RUN_TYPES = { milkrun: '밀크런', growth: '그로스' };
 const REMOVED_TASKS = ['용차/밀크런 출고', '밀크런 이슈', '쉽먼트', '입고', '운영관리']; // 2026-12 헬퍼용으로 정리하며 뺀 작업
 const BREAK = { id: 'break', name: '휴게' };
 // kind: 'item' = 품목 1개 + 수량, 'multi' = 품목 여러 개 + 각각 수량, 'memo' = 특이사항 입력, 'sub' = 세부 작업 선택, '' = 일반
 const newTask = (name, kind, subs) => ({ id: 't' + crypto.randomBytes(5).toString('hex'), name, kind: kind || '', ...(subs && subs.length ? { subs } : {}) });
-const TASK_META = { '선작업': { kind: 'item' }, '밀크런': { kind: 'multi', runs: true }, '쉽먼트': { kind: 'multi' }, '밀크런 이슈': { kind: 'memo' }, '운영관리': { kind: 'sub', subs: ['회의', '사무업무', '쿠팡서류'] } };
+const TASK_META = { '선작업': { kind: 'item' }, '밀크런': { kind: 'multi', runs: 'milkrun' }, '그로스': { kind: 'multi', runs: 'growth' }, '쉽먼트': { kind: 'multi' }, '밀크런 이슈': { kind: 'memo' }, '운영관리': { kind: 'sub', subs: ['회의', '사무업무', '쿠팡서류'] } };
 /* ---------- 알바 지원 ---------- */
 const APP_STATUS = ['new', 'contacted', 'hired', 'hold'];
 const APP_KEEP_DAYS = 180; // 지원자 정보 보관 기간 (지원 화면의 동의 문구와 같아야 함)
@@ -156,12 +168,13 @@ function matchItem(name, code) {
   const it = (code && db.items.find(x => x.code === code)) || db.items.find(x => x.name === name) || db.items.find(x => sq(x.name) === sq(name));
   return it ? { id: it.id, name: it.name, code: it.code } : { id: 'x' + crypto.createHash('sha1').update(name).digest('hex').slice(0, 10), name, code: code || '' };
 }
-const upcomingRuns = () => { const from = kstDate(Date.now() - 864e5); return db.milkruns.filter(r => r.date >= from).sort((a, b) => a.date.localeCompare(b.date) || a.center.localeCompare(b.center)); };
+// 밀크런: 어제 이후 상차분만. 그로스: 준비완료 전인 건 전부 (OPS에서 준비완료되면 다음 등록 때 빠짐)
+const upcomingRuns = type => { const from = kstDate(Date.now() - 864e5); return db.milkruns.filter(r => (r.type || 'milkrun') === type && (type === 'growth' || r.date >= from)).sort((a, b) => a.date.localeCompare(b.date) || a.center.localeCompare(b.center)); };
 const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) throw E(400, '품목을 선택해 주세요.'); return { id: it.id, name: it.name, code: it.code }; };
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns(), milkrunsAt: db.milkrunsAt || null, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
   return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: pubWorker(me), records: db.records.filter(r => r.wid === me.id) };
 }
@@ -250,9 +263,11 @@ async function api(req, url, body, ip) {
     if (t.kind === 'item') {
       seg.item = findItem(body.itemId); seg.qty = null;
     } else if (t.kind === 'multi' && body.milkrunId) { // 등록된 밀크런을 고르면 그 품목이 모두 선택됨 (계획 수량 포함)
-      const run = db.milkruns.find(r => r.id === body.milkrunId); if (!run) throw E(404, '밀크런을 찾을 수 없습니다. 목록을 다시 열어 주세요.');
+      const type = t.runs === 'growth' ? 'growth' : 'milkrun';
+      const run = db.milkruns.find(r => r.id === body.milkrunId && (r.type || 'milkrun') === type);
+      if (!run) throw E(404, `${RUN_TYPES[type]} 건을 찾을 수 없습니다. 목록을 다시 열어 주세요.`);
       seg.items = run.items.map(x => ({ ...matchItem(x.name, x.code), plan: x.qty, qty: null }));
-      seg.run = { id: run.id, date: run.date, center: run.center };
+      seg.run = { id: run.id, type, date: run.date, center: run.center };
     } else if (t.kind === 'multi') {
       const ids = [...new Set(Array.isArray(body.itemIds) ? body.itemIds : [])];
       if (!ids.length || ids.length > 20) throw E(400, '품목을 1개에서 20개까지 선택해 주세요.');
@@ -289,7 +304,7 @@ async function api(req, url, body, ip) {
     target.memo = memo; await save(); return {};
   }
   if (route === 'GET /api/items') return { items: db.items };
-  if (route === 'GET /api/milkruns') return { runs: upcomingRuns() }; // 어제 이후 밀크런
+  if (route === 'GET /api/milkruns') return { runs: upcomingRuns(url.searchParams.get('type') === 'growth' ? 'growth' : 'milkrun') };
 
   if (auth.role !== 'admin') throw E(403, '권한이 없습니다.');
   let mm;
@@ -332,21 +347,25 @@ async function api(req, url, body, ip) {
     }
     await save(); return {};
   }
-  if (route === 'PUT /api/admin/milkruns') { // 밀크런 목록 등록 (OPS 쿠팡 밀크런에서 옮겨 옴). 같은 날짜의 기존 목록은 새 목록으로 바뀜
+  if (route === 'PUT /api/admin/milkruns') { // 밀크런·그로스 목록 등록 (OPS에서 옮겨 옴). type 별로 따로, 보낸 목록이 그 종류의 현재 목록 전체가 됨
+    const type = body.type === 'growth' ? 'growth' : body.type === 'milkrun' ? 'milkrun' : null;
+    if (!type) throw E(400, 'type 은 milkrun 또는 growth 여야 합니다.');
     const list = Array.isArray(body.runs) ? body.runs : null;
-    if (!list || list.length > 200) throw E(400, '밀크런 목록을 확인하세요.');
+    if (!list || list.length > 200) throw E(400, `${RUN_TYPES[type]} 목록을 확인하세요.`);
     const runs = list.map(r => {
       const date = String(r.date || ''), center = String(r.center || '').trim().slice(0, 60), note = String(r.note || '').trim().slice(0, 200);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !center) throw E(400, '날짜와 센터를 확인하세요.');
       const items = (Array.isArray(r.items) ? r.items : []).slice(0, 40).map(x => ({ name: String(x.name || '').trim().slice(0, 80), code: String(x.code || '').trim().slice(0, 40), qty: Math.max(0, Math.min(1e6, parseInt(x.qty, 10) || 0)) })).filter(x => x.name);
       if (!items.length) throw E(400, `${center}: 품목이 없습니다.`);
-      return { id: 'm' + crypto.createHash('sha1').update(date + center + JSON.stringify(items)).digest('hex').slice(0, 10), date, center, note, items };
+      return { id: (type === 'growth' ? 'g' : 'm') + crypto.createHash('sha1').update(type + date + center + JSON.stringify(items)).digest('hex').slice(0, 10), type, date, center, note, items };
     });
-    const dates = new Set(runs.map(r => r.date));
-    db.milkruns = db.milkruns.filter(r => !dates.has(r.date) && r.date >= kstDate(Date.now() - 60 * 864e5)).concat(runs); // 60일 지난 목록은 정리
-    db.milkrunsAt = Date.now(); await save(); return { count: runs.length };
+    db.milkruns = db.milkruns.filter(r => (r.type || 'milkrun') !== type).concat(runs);
+    db.runsAt[type] = Date.now(); await save(); return { type, count: runs.length };
   }
-  if (route === 'DELETE /api/admin/milkruns') { db.milkruns = []; db.milkrunsAt = Date.now(); await save(); return {}; }
+  if (route === 'DELETE /api/admin/milkruns') {
+    const type = url.searchParams.get('type') === 'growth' ? 'growth' : 'milkrun';
+    db.milkruns = db.milkruns.filter(r => (r.type || 'milkrun') !== type); db.runsAt[type] = Date.now(); await save(); return {};
+  }
   if (route === 'GET /api/admin/push/key') return { publicKey: db.settings.vapid.publicKey, count: db.pushSubs.length };
   if (route === 'POST /api/admin/push/subscribe') { // 이 기기에서 알림 받기
     const s = body.subscription, k = s && s.keys;
