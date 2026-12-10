@@ -60,6 +60,11 @@ async function loadDb() {
     });
     db.settings.taskVer = 2; changed = true;
   }
+  if (!(db.settings.taskVer >= 3)) { // 헬퍼에게 필요 없는 작업 버튼 제거 (한 번만). 지난 기록은 작업 이름이 남아 그대로 보임
+    const drop = new Set(REMOVED_TASKS);
+    db.settings.tasks = db.settings.tasks.filter(t => !drop.has(t.name));
+    db.settings.taskVer = 3; changed = true;
+  }
   if (changed) save();
 }
 let chain = Promise.resolve();
@@ -81,7 +86,8 @@ function throttle(ip) { const f = fails.get(ip); if (f && f.n >= 10 && Date.now(
 function fail(ip) { const f = fails.get(ip); if (!f || Date.now() - f.t > 15 * 60e3) fails.set(ip, { n: 1, t: Date.now() }); else f.n++; }
 const pubWorker = w => ({ id: w.id, name: w.name, wage: w.wage });
 const validPin = p => /^\d{4,8}$/.test(String(p));
-const DEFAULT_TASKS = ['롯데출고', '대신출고', '선작업', '용차/밀크런 출고', '밀크런', '밀크런 이슈', '쉽먼트', '용차 준비', '입고', '운영관리', '현장정비'];
+const DEFAULT_TASKS = ['롯데출고', '대신출고', '선작업', '밀크런', '용차 준비', '현장정비'];
+const REMOVED_TASKS = ['용차/밀크런 출고', '밀크런 이슈', '쉽먼트', '입고', '운영관리']; // 2026-12 헬퍼용으로 정리하며 뺀 작업
 const BREAK = { id: 'break', name: '휴게' };
 // kind: 'item' = 품목 1개 + 수량, 'multi' = 품목 여러 개 + 각각 수량, 'memo' = 특이사항 입력, 'sub' = 세부 작업 선택, '' = 일반
 const newTask = (name, kind, subs) => ({ id: 't' + crypto.randomBytes(5).toString('hex'), name, kind: kind || '', ...(subs && subs.length ? { subs } : {}) });
