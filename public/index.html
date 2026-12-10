@@ -73,6 +73,11 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .wake{opacity:0;margin-top:10px;animation:show .4s 5s forwards}   /* 5초 넘게 걸릴 때만 안내 */
 .updbar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:60;max-width:536px;margin:0 auto;background:var(--g);color:#fff;border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 .updbar button{background:#fff;color:var(--gd)}
+.mrow{cursor:pointer}
+.mrow.on td{color:var(--g);font-weight:700}
+.mdetail{background:var(--bg);border-radius:10px;padding:4px 10px;margin-top:8px}
+.mrec{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--bd);font-size:14px}
+.mrec:last-child{border-bottom:0}
 .agree{display:flex;align-items:flex-start;gap:8px;margin:4px 0 8px;font-size:14px}
 .agree input{width:20px;height:20px;margin:0;flex:0 0 20px}
 .qrow{display:flex;align-items:center;gap:8px}
@@ -364,16 +369,25 @@ function adminView(){
         <button style="width:100%" data-act="addrec">추가</button></div>`;
   }
   if(ui.tab==='month'){
-    let gm=0,gp=0;
+    let gm=0,gp=0,detail='';
     const rows=S.workers.map(w=>{
       const rs=S.records.filter(r=>r.wid===w.id&&r.date.startsWith(ui.month));
       let n=0,reg=0,ot=0,pay=0;
       rs.forEach(r=>{const c=calc(r,w.wage);if(c){n++;reg+=c.reg;ot+=c.ot;pay+=c.pay}});
       gm+=reg+ot;gp+=pay;
-      return `<tr><td>${esc(w.name)}</td><td>${n}일</td><td>${fmtMin(reg)}</td><td>${fmtMin(ot)}</td><td>${won(w.wage)}</td><td><b>${won(pay)}</b></td></tr>`}).join('');
+      const open=ui.openW===w.id;
+      // 직원 줄을 누르면 이 달 기록이 표 아래에 펼쳐지고, 기록마다 삭제할 수 있음 (표 밖에 두어 폰에서도 버튼이 보이게)
+      if(open)detail=`<div class="mdetail"><div class="shh" style="margin:6px 0 2px"><b>${esc(w.name)} · ${ui.month.replace('-','년 ')}월 기록</b><button class="sm ghost" data-act="openw" data-id="${w.id}">닫기</button></div>
+        ${[...rs].sort((a,b)=>b.in-a.in).map(r=>{const c=calc(r,w.wage);
+        return `<div class="mrec"><div><b>${r.date.slice(5).replace('-','/')}</b> ${hm(r.in)}~${r.out?hm(r.out):'근무중'}${r.manual?' <span class="sub">(수동)</span>':''}
+          <div class="sub">${c?`${fmtMin(c.net)} · ${won(c.pay)}`:'아직 퇴근 전'}</div></div>
+          <button class="sm danger" data-act="delrec" data-id="${r.id}" data-label="${esc(w.name)} ${r.date} ${hm(r.in)}~${r.out?hm(r.out):'근무중'}">삭제</button></div>`}).join('')||'<div class="sub" style="padding:8px 0">이 달 기록이 없습니다</div>'}</div>`;
+      return `<tr class="mrow ${open?'on':''}" data-act="openw" data-id="${w.id}"><td>${open?'▾':'▸'} ${esc(w.name)}</td><td>${n}일</td><td>${fmtMin(reg)}</td><td>${fmtMin(ot)}</td><td>${won(w.wage)}</td><td><b>${won(pay)}</b></td></tr>`}).join('');
     body=`<div class="card"><div class="row"><input type="month" id="mon" value="${ui.month}"><button data-act="csv" style="margin-bottom:8px">CSV 내려받기</button></div>
       <div class="scroll"><table><tr><th>이름</th><th>출근일</th><th>기본</th><th>연장</th><th>시급</th><th>급여</th></tr>
       ${rows||'<tr><td colspan=6 class="sub">직원을 먼저 등록하세요</td></tr>'}</table></div>
+      ${detail}
+      <div class="sub" style="margin-top:6px">이름을 누르면 그 달의 기록이 펼쳐지고, 잘못된 기록을 삭제할 수 있어요.</div>
       <div class="stat" style="margin-top:8px"><span>합계 ${fmtMin(gm)}</span><b>${won(gp)}</b></div>
       <div class="sub">휴게 버튼 기록이 있으면 그 시간만, 없으면 자동차감(4h↑30분, 8h↑60분). 8h 초과 1.5배. 주휴·야간·휴일가산, 4대보험·세금은 미포함이니 최종 급여는 확인 후 지급하세요.</div></div>
       ${(()=>{const t=taskTotals(S.records.filter(r=>r.date.startsWith(ui.month)));return t.length?`<div class="card"><h2>작업별 총 시간 (전 직원)</h2>${taskRows(t)}</div>`:''})()}
@@ -667,7 +681,11 @@ document.addEventListener('click',async e=>{
   else if(act==='csvitems')downloadItemCSV();
   else if(act==='deltask'){e.preventDefault();if(confirm('이 작업 버튼을 지울까요? 지난 기록은 그대로 남습니다.'))run(()=>api('DELETE','/api/admin/tasks/'+id))}
   else if(act==='csv')downloadCSV();
-  else if(act==='delrec'){if(confirm('이 기록을 삭제할까요?'))run(()=>api('DELETE','/api/admin/records/'+id))}
+  else if(act==='openw'){ui.openW=ui.openW===id?null:id;render()}
+  else if(act==='delrec'){
+    e.stopPropagation();
+    if(confirm(`${b.dataset.label?b.dataset.label+'\n':''}이 근무 기록을 삭제할까요? 작업·품목 기록도 함께 지워지고 되돌릴 수 없습니다.`))run(()=>api('DELETE','/api/admin/records/'+id),'기록을 삭제했습니다.');
+  }
   else if(act==='delw'){if(confirm('직원과 모든 근무기록을 삭제할까요? 되돌릴 수 없습니다.'))run(()=>api('DELETE','/api/admin/workers/'+id))}
   else if(act==='addw')run(()=>api('POST','/api/admin/workers',{name:$('#nn').value,pin:$('#np').value,wage:$('#nw').value}));
   else if(act==='wage'){const v=prompt('새 시급(원)');if(v)run(()=>api('PATCH','/api/admin/workers/'+id,{wage:v}))}
