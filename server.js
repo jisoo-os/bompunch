@@ -66,6 +66,7 @@ async function loadDb() {
   }
   if (!db.milkruns) { db.milkruns = []; changed = true; }
   if (!db.plans) { db.plans = {}; changed = true; } // 날짜별 계획
+  if (!db.settings.workStd) { db.settings.workStd = { '롯데출고': 0.8, '대신출고': 9.5 }; changed = true; } // 수량 1당 걸리는 분 (OPS 계획 화면의 예상 시간에서 맞춤)
   if (!(db.settings.taskVer >= 3)) { // 헬퍼에게 필요 없는 작업 버튼 제거 (한 번만). 지난 기록은 작업 이름이 남아 그대로 보임
     const drop = new Set(REMOVED_TASKS);
     db.settings.tasks = db.settings.tasks.filter(t => !drop.has(t.name));
@@ -208,6 +209,12 @@ function cleanPlan(input, old) {
   return { note: String(input.note || '').trim().slice(0, 300), off: [...new Set(Array.isArray(input.off) ? input.off : [])].filter(w => db.workers.some(x => x.id === w)), slots };
 }
 // 화면에 보낼 모양: 담당자 이름, 내 일 여부를 붙임
+// 예상 분: 직접 적은 값이 우선, 없으면 수량(예: 52장)의 숫자 × 그 작업의 기준(수량 1당 분)
+function autoMin(it) {
+  const std = Number((db.settings.workStd || {})[it.task]), n = parseFloat(String((String(it.qty || '').replace(/,/g, '').match(/\d+(\.\d+)?/) || [''])[0]));
+  return std > 0 && n > 0 ? Math.max(1, Math.round(n * std)) : null;
+}
+const effMin = it => it.min || autoMin(it) || 0;
 // 헬퍼별·차수별 가용 시간: 가용(기본은 차수 길이) − 실제 한 시간 − 아직 안 한 계획(예상 분) = 남음 (넘으면 마이너스)
 function planLoad(date, plan) {
   const now = Date.now(), isToday = date === kstDate(now), recs = db.records.filter(r => r.date === date), off = new Set(plan.off || []);
@@ -223,9 +230,10 @@ function planLoad(date, plan) {
       let planned = 0, pending = 0;
       sl.items.forEach(it => {
         if (!it.wids.includes(w.id)) return;
-        const m = it.min || 0; planned += m;
+        const m = effMin(it);
+        const spent = mine.reduce((t, r) => t + (r.segments || []).filter(s => s.planId === it.id).reduce((u, s) => u + Math.max(0, Math.round((segEnd(s, r) - s.start) / 60000)), 0), 0); // 이미 시작해서 쓴 시간
+        planned += (it.done && spent > 0) ? spent : m; // 끝난 업무는 실제 걸린 시간으로 반영
         if (it.done) return;
-        const spent = mine.reduce((t, r) => t + (r.segments || []).filter(s => s.planId === it.id).reduce((u, s) => u + Math.max(0, Math.round((segEnd(s, r) - s.start) / 60000)), 0), 0); // 이미 시작해서 쓴 시간은 빼고
         pending += Math.max(0, m - spent);
       });
       return { wid: w.id, name: w.name, avail, planned, actual, pending, left: avail - actual - pending };
@@ -235,7 +243,9 @@ function planLoad(date, plan) {
 function planView(plan, auth, date) {
   if (!plan) return { note: '', off: [], slots: [], load: [] };
   const nm = id => { const w = db.workers.find(x => x.id === id); return w ? w.name : '?'; };
-  return { note: plan.note, off: plan.off || [], load: date ? planLoad(date, plan) : [], slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
+  const recs = date ? db.records.filter(r => r.date === date) : [], now = Date.now();
+  const spentOf = id => recs.reduce((t, r) => t + (r.segments || []).filter(s => s.planId === id).reduce((u, s) => u + Math.max(0, Math.round(((s.end || r.out || now) - s.start) / 60000)), 0), 0);
+  return { note: plan.note, off: plan.off || [], load: date ? planLoad(date, plan) : [], slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, emin: effMin(it), auto: !it.min && !!autoMin(it), spent: spentOf(it.id), names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
 }
 // 계획 업무를 하던 작업을 마치면 그 업무를 완료로 표시
 function markPlanDone(planId, by) {
@@ -266,7 +276,7 @@ const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) th
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, workStd: s.workStd || {}, applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
   return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: pubWorker(me), plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
 }
@@ -521,6 +531,12 @@ async function api(req, url, body, ip, raw) {
     const it = ((db.plans[String(body.date || '')] || { slots: [] }).slots).flatMap(sl => sl.items).find(x => x.id === body.itemId);
     if (!it) throw E(404, '업무를 찾을 수 없습니다.');
     it.done = body.done ? (it.done || { at: Date.now(), by: 'admin' }) : null; await save(); return {};
+  }
+  if (route === 'PUT /api/admin/workstd') { // 작업 기준(수량 1당 분). 비우거나 0이면 기준 없음
+    const std = {}; for (const [k, v] of Object.entries(body.std && typeof body.std === 'object' ? body.std : {})) {
+      const n = Number(v); if (String(k).length > 30) continue; if (String(v).trim() === '' || !(n > 0)) continue; std[k] = Math.min(600, Math.round(n * 100) / 100);
+    }
+    db.settings.workStd = std; await save(); return { std };
   }
   if (route === 'GET /api/admin/push/key') return { publicKey: db.settings.vapid.publicKey, count: db.pushSubs.length };
   if (route === 'POST /api/admin/push/subscribe') { // 이 기기에서 알림 받기

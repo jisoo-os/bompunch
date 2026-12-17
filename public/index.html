@@ -77,6 +77,7 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .run.mr{border-left:5px solid #3b82f6}.run.gr{border-left:5px solid #a855f7}
 .runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
 .tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
+.act{color:var(--g)}
 .ld{margin:6px 0 4px}
 .ld table{font-size:12px}
 .ld th,.ld td{padding:3px 6px;text-align:right;white-space:nowrap}
@@ -385,7 +386,7 @@ async function openItemForm(slId,itemId){
       <select id="pft">${names.map(n=>`<option ${n===cur?'selected':''}>${esc(n)}</option>`).join('')}<option value="" ${it&&!names.includes(cur)&&cur?'selected':''}>기타 (직접 입력)</option></select>
       <input id="pfo" placeholder="기타 업무 이름 (위에서 '기타'를 고른 경우)" maxlength="30" value="${esc(it&&!names.includes(cur)?cur:'')}">
       <input id="pfi" placeholder="내용 (예: 롯데 출고, 코코칩 57L)" maxlength="80" value="${esc(it?it.title:'')}">
-      <div class="row"><input id="pfq" placeholder="수량 (예: 52장)" maxlength="30" value="${esc(it?it.qty:'')}"><input id="pfm" type="number" inputmode="numeric" placeholder="예상 분(한 명당)" value="${it&&it.min?it.min:''}"></div>
+      <div class="row"><input id="pfq" placeholder="수량 (예: 52장)" maxlength="30" value="${esc(it?it.qty:'')}"><input id="pfm" type="number" inputmode="numeric" placeholder="예상 분 (비우면 자동)" value="${it&&it.min?it.min:''}"></div>
       <div class="sub" style="margin:2px 0 4px">담당 (고르지 않으면 누구나)</div>
       <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="pfw" value="${w.id}" ${it&&it.wids.includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
       <div class="sub" style="margin:8px 0 4px">시작 버튼에 연결 (선택)</div>
@@ -399,9 +400,16 @@ async function openItemForm(slId,itemId){
 const nowHM=()=>{const d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes())};
 const inSlot=sl=>sl.from&&sl.to&&nowHM()>=sl.from&&nowHM()<sl.to;
 const planTaskIcon=n=>({'롯데출고':'🚛','대신출고':'🚚','선작업':'📦','밀크런':'🚚','그로스':'📦','용차 준비':'🚐','현장정비':'🧹'})[n]||'▪️';
+// 예상 분(자동이면 표시) → 끝나면 실제 걸린 분, 하는 중이면 지금까지 걸린 분
+function minText(it){
+  const est=it.emin?`예상 ${it.emin}분${it.auto?'(자동)':''}`:'';
+  if(it.done&&it.spent>0)return ` <span class="sub">${est?est+' → ':''}<b class="act">실제 ${it.spent}분</b></span>`;
+  if(!it.done&&it.spent>0)return ` <span class="sub">${est?est+' · ':''}${it.spent}분째</span>`;
+  return est?` <span class="sub">${est}</span>`:'';
+}
 function planItemRow(it,opts){
   const done=it.done,who=it.names&&it.names.length?it.names.map(n=>`<span class="tag ${opts.admin?'':(it.mine?'mine':'')}">${esc(n)}</span>`).join(' '):'<span class="sub">누구나</span>';
-  const label=`<b>${planTaskIcon(it.task)} ${esc(it.task||'')}</b> ${esc(it.title||'')}${it.qty?` <b>${esc(it.qty)}</b>`:''}${it.min?` <span class="sub">${it.min}분</span>`:''}`;
+  const label=`<b>${planTaskIcon(it.task)} ${esc(it.task||'')}</b> ${esc(it.title||'')}${it.qty?` <b>${esc(it.qty)}</b>`:''}${minText(it)}`;
   const tail=done?`<div class="sub">✓ ${esc(done.by)} ${hm(done.at)} 완료</div>`:'';
   const memo=it.memo?`<div class="sub">📝 ${esc(it.memo)}</div>`:'';
   const btns=opts.admin
@@ -603,6 +611,10 @@ function adminView(){
       <div class="sub" id="pushinfo">확인 중…</div><div class="row" id="pushbtns" style="margin-top:8px"></div>
       <div class="sub" style="margin-top:8px">알림을 켠 기기 ${S.pushCount}대 · 새 알바 지원이 오면 폰 화면에 알림이 떠요 (전화번호는 알림에 나오지 않아요).</div></div>
       ${runCard('milkrun',S.milkruns)}${runCard('growth',S.growths)}
+      <div class="card"><h2>⏱ 작업 기준 (수량 1당 걸리는 분)</h2>
+      <div class="sub" style="margin-bottom:8px">계획 업무의 수량(예: 52장)에 곱해서 <b>예상 분을 자동으로</b> 채워요. 예상 분을 직접 적으면 그 값이 우선이에요. 롯데·대신 기본값은 OPS 계획 화면의 예상 시간에서 맞췄어요. 비워 두면 자동 계산을 안 해요.</div>
+      ${S.tasks.map(t=>`<div class="qrow"><b>${esc(t.name)}</b><input class="wstd" data-t="${esc(t.name)}" type="number" step="0.1" min="0" inputmode="decimal" placeholder="없음" value="${S.workStd&&S.workStd[t.name]!=null?S.workStd[t.name]:''}"></div>`).join('')}
+      <button style="width:100%;margin-top:8px" data-act="savestd">작업 기준 저장</button></div>
       <div class="card"><h2>🙋 알바 모집 공고</h2>
       <label class="agree"><input type="checkbox" id="rco" ${rc.open?'checked':''}><span>모집 중 (끄면 지원 버튼이 사라져요)</span></label>
       <input id="rct" maxlength="40" value="${esc(rc.title)}" placeholder="공고 제목">
@@ -938,6 +950,7 @@ document.addEventListener('click',async e=>{
   else if(act==='pidel'){if(confirm('이 업무를 지울까요?'))run(()=>savePlan(p=>{p.slots.forEach(sl=>{sl.items=sl.items.filter(i=>i.id!==id)})}))}
   else if(act==='pidone'){const it=ui.plan.slots.flatMap(sl=>sl.items).find(i=>i.id===id);run(async()=>{await api('POST','/api/admin/plan/done',{date:ui.planDate,itemId:id,done:!it.done});await loadPlan()})}
   else if(act==='openr'){ui.openR=ui.openR===id?null:id;render()}
+  else if(act==='savestd'){const std={};document.querySelectorAll('.wstd').forEach(x=>{if(x.value.trim()!=='')std[x.dataset.t]=x.value});run(()=>api('PUT','/api/admin/workstd',{std}),'작업 기준을 저장했습니다.')}
   else if(act==='planview'){ui.planAll=id==='all';render()}
   else if(act==='plstart')startFromPlan(id);
   else if(act==='pldone')run(()=>api('POST','/api/plan/done',{itemId:id}));
