@@ -77,6 +77,14 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .run.mr{border-left:5px solid #3b82f6}.run.gr{border-left:5px solid #a855f7}
 .runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
 .tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
+.ld{margin:6px 0 4px}
+.ld table{font-size:12px}
+.ld th,.ld td{padding:3px 6px;text-align:right;white-space:nowrap}
+.ld th:first-child,.ld td:first-child{text-align:left}
+.ld .neg{color:var(--red)}
+.ld tr.mine td{background:rgba(22,163,74,.12)}
+.ltot{background:var(--bg);border-radius:8px;padding:6px 10px;margin:6px 0;font-size:13px}
+.ltot .neg{color:var(--red)}
 .wl{padding:8px 0;border-bottom:1px solid var(--bd);font-size:14px}
 .wl:last-child{border-bottom:0}
 .wlt{display:flex;justify-content:space-between;gap:8px}
@@ -317,6 +325,18 @@ function taskTotals(records){
   }));
   return Object.entries(m).sort((a,b)=>b[1]-a[1]);
 }
+/* ---------- 가용 시간: 헬퍼마다·차수마다 (가용 − 한 일 − 아직 안 한 계획 = 남음) ---------- */
+function loadTable(l,mineId){
+  if(!l||!l.len||!l.rows.length)return '';
+  const rows=l.rows.filter(r=>r.avail>0||r.planned>0||r.actual>0),off=l.rows.filter(r=>r.avail===0&&!r.planned&&!r.actual).map(r=>r.name);
+  return `<div class="ld"><table><tr><th>헬퍼</th><th>가용</th><th>계획</th><th>한 일</th><th>남음</th></tr>${rows.map(r=>`<tr class="${r.wid===mineId?'mine':''}"><td>${esc(r.name)}${r.wid===mineId?' (나)':''}</td><td>${r.avail}</td><td>${r.planned}</td><td>${r.actual}</td><td class="${r.left<0?'neg':''}"><b>${r.left}</b></td></tr>`).join('')}</table>${off.length?`<div class="sub">쉼: ${esc(off.join(', '))}</div>`:''}</div>`;
+}
+// 하루 합계 한 줄 (mineId 가 있으면 그 사람만)
+function loadTotals(p,mineId){
+  const rows=(p.load||[]).flatMap(l=>l.rows).filter(r=>!mineId||r.wid===mineId);if(!rows.length)return '';
+  const sum=k=>rows.reduce((a,r)=>a+r[k],0),left=sum('left');
+  return `<div class="ltot">${mineId?'내 하루':'헬퍼 전체'} · 가용 <b>${sum('avail')}</b> · 계획 <b>${sum('planned')}</b> · 한 일 <b>${sum('actual')}</b> · 남음 <b class="${left<0?'neg':''}">${left}</b>분</div>`;
+}
 /* ---------- 관리자: 계획 짜기 ---------- */
 ui.planDate=ymd(new Date());ui.plan=null;
 async function loadPlan(){const r=await api('GET','/api/plan?date='+ui.planDate);ui.plan=r.plan;if(ui.tab==='plan'&&S&&S.role==='admin')render()}
@@ -330,11 +350,15 @@ function planEditor(){
   const p=ui.plan,all=p.slots.flatMap(sl=>sl.items),wd='일월화수목금토'[new Date(ui.planDate+'T00:00:00').getDay()];
   const head=`<div class="card"><div class="row" style="align-items:center"><button class="sm ghost" data-act="pdate" data-id="-1" style="flex:0 0 44px">◀</button><input type="date" id="pdate" value="${ui.planDate}" style="margin:0"><button class="sm ghost" data-act="pdate" data-id="1" style="flex:0 0 44px">▶</button></div>
     <div class="sub" style="margin:8px 0">${ui.planDate.slice(5).replace('-','/')}(${wd}) · 업무 ${all.length}개 · 완료 ${all.filter(i=>i.done).length}개 <button class="sm ghost" data-act="pdate" data-id="0">오늘</button></div>
+    <div class="sub" style="margin:8px 0 2px">오늘 쉬는 사람 (가용 시간이 0이 돼요)</div>
+    <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="poff" value="${w.id}" ${(p.off||[]).includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
+    ${loadTotals(p)}
     <textarea id="pnote" rows="2" maxlength="300" placeholder="그날 알아 둘 일 (반차, 늦는 입고 …) — 헬퍼 화면 맨 위에 보여요">${esc(p.note)}</textarea>
     <button class="sm" data-act="pnotesave">메모 저장</button>
     ${p.slots.length?'':`<div class="sub" style="margin-top:10px">아직 계획이 없어요.</div><div class="row" style="margin-top:6px"><button data-act="pdefault">기본 4차수 만들기</button><button class="ghost" data-act="pcopy">전날 계획 복사</button></div>`}</div>`;
-  const slots=p.slots.map(sl=>`<div class="card slot"><div class="shh"><h2 style="margin:0">${esc(sl.name)} <span class="sub" style="font-weight:400">${sl.from&&sl.to?sl.from+'~'+sl.to:''}</span></h2>
+  const slots=p.slots.map((sl,si)=>`<div class="card slot"><div class="shh"><h2 style="margin:0">${esc(sl.name)} <span class="sub" style="font-weight:400">${sl.from&&sl.to?sl.from+'~'+sl.to:''}</span></h2>
       <span style="display:flex;gap:6px"><button class="sm ghost" data-act="psedit" data-id="${sl.id}">차수 수정</button><button class="sm danger" data-act="psdel" data-id="${sl.id}">삭제</button></span></div>
+    ${loadTable((p.load||[])[si])}
     ${sl.items.map(i=>planItemRow(i,{admin:true})).join('')||'<div class="sub" style="padding:6px 0">업무가 없어요.</div>'}
     <button class="ghost" style="width:100%;margin-top:8px" data-act="piadd" data-id="${sl.id}">＋ 업무 추가</button></div>`).join('');
   return head+slots+(p.slots.length?'<button class="ghost" style="width:100%;margin-bottom:12px" data-act="psadd">＋ 차수 추가</button>':'');
@@ -345,7 +369,8 @@ function openSlotForm(slId){
   sheetEl().innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="shh"><b>${sl?'차수 수정':'차수 추가'}</b><button class="ghost sm" data-act="closesheet">닫기</button></div>
     <input id="sfn" placeholder="이름 (예: 1차)" value="${esc(sl?sl.name:n+'차')}" maxlength="20">
     <div class="row"><input id="sff" type="time" value="${sl?sl.from:(last&&last.to)||'08:00'}"><input id="sft" type="time" value="${sl?sl.to:''}"></div>
-    <button style="width:100%" data-act="psave" data-id="${sl?sl.id:''}">저장</button></div>`;
+    ${sl&&sl.from&&sl.to?`<div class="sub" style="margin:4px 0">헬퍼별 가용 시간(분) — 비우면 차수 길이(${((ui.plan.load||[]).find(x=>x.id===sl.id)||{}).len||''}분)</div><div class="qlist" style="max-height:30vh">${S.workers.map(w=>`<div class="qrow"><b>${esc(w.name)}</b><input class="sfa" data-w="${w.id}" type="number" inputmode="numeric" min="0" placeholder="${((ui.plan.load||[]).find(x=>x.id===sl.id)||{}).len||''}" value="${sl.avail&&sl.avail[w.id]!=null?sl.avail[w.id]:''}"></div>`).join('')}</div>`:''}
+    <button style="width:100%;margin-top:8px" data-act="psave" data-id="${sl?sl.id:''}">저장</button></div>`;
 }
 // 업무 추가·수정 창
 async function openItemForm(slId,itemId){
@@ -360,7 +385,7 @@ async function openItemForm(slId,itemId){
       <select id="pft">${names.map(n=>`<option ${n===cur?'selected':''}>${esc(n)}</option>`).join('')}<option value="" ${it&&!names.includes(cur)&&cur?'selected':''}>기타 (직접 입력)</option></select>
       <input id="pfo" placeholder="기타 업무 이름 (위에서 '기타'를 고른 경우)" maxlength="30" value="${esc(it&&!names.includes(cur)?cur:'')}">
       <input id="pfi" placeholder="내용 (예: 롯데 출고, 코코칩 57L)" maxlength="80" value="${esc(it?it.title:'')}">
-      <div class="row"><input id="pfq" placeholder="수량 (예: 52장)" maxlength="30" value="${esc(it?it.qty:'')}"><input id="pfm" type="number" inputmode="numeric" placeholder="예상 분" value="${it&&it.min?it.min:''}"></div>
+      <div class="row"><input id="pfq" placeholder="수량 (예: 52장)" maxlength="30" value="${esc(it?it.qty:'')}"><input id="pfm" type="number" inputmode="numeric" placeholder="예상 분(한 명당)" value="${it&&it.min?it.min:''}"></div>
       <div class="sub" style="margin:2px 0 4px">담당 (고르지 않으면 누구나)</div>
       <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="pfw" value="${w.id}" ${it&&it.wids.includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
       <div class="sub" style="margin:8px 0 4px">시작 버튼에 연결 (선택)</div>
@@ -392,11 +417,12 @@ function planCard(){
     const items=sl.items.filter(i=>!onlyMine||i.mine||!i.names.length);
     if(!items.length&&onlyMine)return '';
     const now=inSlot(sl);
-    return `<div class="slot ${now?'now':''}"><div class="shh" style="margin:0 0 6px"><b>${esc(sl.name)}</b><span class="sub">${sl.from&&sl.to?sl.from+'~'+sl.to:''} ${now?'<span class="tag mine">지금</span>':''}</span></div>${items.map(i=>planItemRow(i,{})).join('')}</div>`;
+    const li=(p.slots.indexOf(sl)>=0?(p.load||[])[p.slots.indexOf(sl)]:null);
+    return `<div class="slot ${now?'now':''}"><div class="shh" style="margin:0 0 6px"><b>${esc(sl.name)}</b><span class="sub">${sl.from&&sl.to?sl.from+'~'+sl.to:''} ${now?'<span class="tag mine">지금</span>':''}</span></div>${items.map(i=>planItemRow(i,{})).join('')}${loadTable(li,S.me.id)}</div>`;
   }).join('');
   return `<div class="card plan"><div class="shh"><h2 style="margin:0">📋 오늘 계획</h2><span class="sub">내 일 ${mineN}개 남음 · 전체 ${doneN}/${all.length} 완료</span></div>
     <div class="gtabs" style="margin:8px 0"><button class="${onlyMine?'on':''}" data-act="planview" data-id="mine">내 일</button><button class="${onlyMine?'':'on'}" data-act="planview" data-id="all">전체</button></div>
-    ${p.note?`<div class="pnote">⚠️ ${esc(p.note)}</div>`:''}${slots||'<div class="sub" style="padding:8px 0">내 일은 없어요. "전체"에서 다른 일을 볼 수 있어요.</div>'}</div>`;
+    ${p.note?`<div class="pnote">⚠️ ${esc(p.note)}</div>`:''}${loadTotals(p,S.me.id)}${slots||'<div class="sub" style="padding:8px 0">내 일은 없어요. "전체"에서 다른 일을 볼 수 있어요.</div>'}<div class="sub" style="margin-top:6px">단위: 분 · 남음 = 가용 − 한 일 − 아직 안 한 계획. 마이너스(빨강)면 시간이 모자라요.</div></div>`;
 }
 // 계획의 '시작': 연결된 품목·밀크런·그로스가 있으면 바로 시작, 없으면 고르는 창
 function startFromPlan(itemId){
@@ -896,7 +922,9 @@ document.addEventListener('click',async e=>{
   else if(act==='pcopy'){const from=shiftDate(ui.planDate,-1);if(confirm(`${from.slice(5).replace('-','/')} 계획을 이 날로 복사할까요? (완료 표시는 빼고 가져와요)`))run(async()=>{const r=await api('POST','/api/admin/plan/copy',{from,to:ui.planDate});ui.plan=r.plan})}
   else if(act==='psadd')openSlotForm('')
   else if(act==='psedit')openSlotForm(id)
-  else if(act==='psave'){const v={name:$('#sfn').value,from:$('#sff').value,to:$('#sft').value};closeSheet();run(()=>savePlan(p=>{if(id){const sl=p.slots.find(x=>x.id===id);Object.assign(sl,v)}else p.slots.push({...v,items:[]})}))}
+  else if(act==='psave'){const v={name:$('#sfn').value,from:$('#sff').value,to:$('#sft').value};
+    if(document.querySelector('.sfa')){v.avail={};document.querySelectorAll('.sfa').forEach(x=>{if(x.value.trim()!=='')v.avail[x.dataset.w]=x.value})}   // 헬퍼별 가용 시간
+    closeSheet();run(()=>savePlan(p=>{if(id){const sl=p.slots.find(x=>x.id===id);Object.assign(sl,v)}else p.slots.push({...v,items:[]})}))}
   else if(act==='psdel'){if(confirm('이 차수와 안의 업무를 모두 지울까요?'))run(()=>savePlan(p=>{p.slots=p.slots.filter(x=>x.id!==id)}))}
   else if(act==='piadd')openItemForm(id,'')
   else if(act==='piedit'){const sl=ui.plan.slots.find(x=>x.items.some(i=>i.id===id));if(sl)openItemForm(sl.id,id)}
@@ -1010,6 +1038,10 @@ document.addEventListener('input',e=>{ // 품목 검색: 입력할 때마다 목
   document.querySelectorAll('.itlist .it').forEach(el=>{el.hidden=!!q&&!el.dataset.s.includes(q)});
 });
 document.addEventListener('change',async e=>{
+  if(e.target.classList&&e.target.classList.contains('poff')){   // 오늘 쉬는 사람
+    const off=[...document.querySelectorAll('.poff:checked')].map(x=>x.value);
+    run(()=>savePlan(p=>{p.off=off}));return;
+  }
   if(e.target.dataset&&e.target.dataset.photoup){   // 사진을 고르면 바로 줄여서 올림
     const inp=e.target,files=[...inp.files];inp.value='';if(!files.length)return;
     const ask=inp.dataset.photoup==='ask',st=$('#phst');
