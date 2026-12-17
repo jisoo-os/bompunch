@@ -65,6 +65,7 @@ async function loadDb() {
     db.settings.taskVer = 2; changed = true;
   }
   if (!db.milkruns) { db.milkruns = []; changed = true; }
+  if (!db.plans) { db.plans = {}; changed = true; } // 날짜별 계획
   if (!(db.settings.taskVer >= 3)) { // 헬퍼에게 필요 없는 작업 버튼 제거 (한 번만). 지난 기록은 작업 이름이 남아 그대로 보임
     const drop = new Set(REMOVED_TASKS);
     db.settings.tasks = db.settings.tasks.filter(t => !drop.has(t.name));
@@ -184,6 +185,39 @@ async function sendPush(payload) {
   if (dropped) await save();
   return ok;
 }
+/* ---------- 계획 (날짜별 차수·업무·담당) ---------- */
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/, DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PLAN_KEEP_DAYS = 60;
+const hex = n => crypto.randomBytes(n).toString('hex');
+// 관리자가 보낸 계획을 정리. 완료 표시는 기존 것을 유지함 (헬퍼가 그 사이에 찍은 완료가 지워지지 않게)
+function cleanPlan(input, old) {
+  const prev = new Map(); ((old && old.slots) || []).forEach(sl => sl.items.forEach(it => prev.set(it.id, it)));
+  const slots = (Array.isArray(input.slots) ? input.slots : []).slice(0, 12).map((sl, i) => ({
+    id: /^s[0-9a-f]{8}$/.test(sl.id) ? sl.id : 's' + hex(4),
+    name: String(sl.name || '').trim().slice(0, 20) || `${i + 1}차`,
+    from: TIME_RE.test(sl.from) ? sl.from : '', to: TIME_RE.test(sl.to) ? sl.to : '',
+    items: (Array.isArray(sl.items) ? sl.items : []).slice(0, 40).map(it => {
+      const id = /^q[0-9a-f]{8}$/.test(it.id) ? it.id : 'q' + hex(4), min = Math.round(Number(it.min));
+      return { id, task: String(it.task || '').trim().slice(0, 30), title: String(it.title || '').trim().slice(0, 80), qty: String(it.qty || '').trim().slice(0, 30),
+        min: min > 0 ? Math.min(600, min) : null, wids: [...new Set(Array.isArray(it.wids) ? it.wids : [])].filter(w => db.workers.some(x => x.id === w)).slice(0, 10),
+        itemId: db.items.some(x => x.id === it.itemId) ? it.itemId : '', runId: db.milkruns.some(x => x.id === it.runId) ? it.runId : '',
+        memo: String(it.memo || '').trim().slice(0, 120), done: prev.has(id) ? prev.get(id).done : null };
+    }).filter(it => it.task || it.title),
+  }));
+  return { note: String(input.note || '').trim().slice(0, 300), slots };
+}
+// 화면에 보낼 모양: 담당자 이름, 내 일 여부를 붙임
+function planView(plan, auth) {
+  if (!plan) return { note: '', slots: [] };
+  const nm = id => { const w = db.workers.find(x => x.id === id); return w ? w.name : '?'; };
+  return { note: plan.note, slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
+}
+// 계획 업무를 하던 작업을 마치면 그 업무를 완료로 표시
+function markPlanDone(planId, by) {
+  for (const d of Object.keys(db.plans)) for (const sl of db.plans[d].slots) for (const it of sl.items) if (it.id === planId && !it.done) { it.done = { at: Date.now(), by }; return true; }
+  return false;
+}
+const planOfToday = () => db.plans[kstDate(Date.now())];
 const closeSeg = (r, t) => { const s = (r.segments || []).find(x => !x.end); if (s) s.end = t; };
 const hasJob = s => !!(s && (s.item || s.items || s.memo !== undefined)); // 수량이나 특이사항을 적는 작업
 // 수량·특이사항을 저장할 대상: 지금 하는 작업, 휴게 중이면 쉬기 직전 작업
@@ -209,7 +243,7 @@ function state(auth) {
   const s = db.settings;
   if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
-  return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: pubWorker(me), records: db.records.filter(r => r.wid === me.id) };
+  return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: pubWorker(me), plan: planView(planOfToday(), auth), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
 }
 
 /* ---------- API ---------- */
@@ -264,6 +298,7 @@ async function api(req, url, body, ip, raw) {
       db.records.push({ id: 'r' + crypto.randomBytes(6).toString('hex'), wid: auth.wid, date: kstDate(now), in: now, out: null, inLoc: loc, outLoc: null, manual: false, segments: [] });
     } else if (body.kind === 'out') {
       if (!open) throw E(409, '출근 기록이 없습니다.');
+      const cs = (open.segments || []).find(x => !x.end); if (cs && cs.planId) markPlanDone(cs.planId, auth.wid);
       closeSeg(open, now); open.out = now; open.outLoc = loc;
     } else throw E(400, '잘못된 요청입니다.');
     await save(); return { at: now };
@@ -275,7 +310,7 @@ async function api(req, url, body, ip, raw) {
     if (!open) throw E(409, '먼저 출근해 주세요.');
     open.segments = open.segments || [];
     const cur = open.segments.find(x => !x.end), now = Date.now();
-    if (body.taskId === 'stop') { if (!cur) throw E(409, '진행 중인 작업이 없습니다.'); closeSeg(open, now); await save(); return { at: now }; }
+    if (body.taskId === 'stop') { if (!cur) throw E(409, '진행 중인 작업이 없습니다.'); if (cur.planId) markPlanDone(cur.planId, auth.wid); closeSeg(open, now); await save(); return { at: now }; }
     if (body.taskId === 'resume') { // 휴게 끝내고, 쉬기 전에 하던 작업(품목 포함)을 그대로 이어서 시작
       if (!cur || cur.task !== 'break' || !cur.resume) throw E(409, '이어서 할 작업이 없습니다.');
       const r = cur.resume, seg = { task: r.task, name: r.name, start: now, end: null, cont: true }; // cont: 휴게 전 작업에서 이어짐
@@ -284,13 +319,14 @@ async function api(req, url, body, ip, raw) {
       if (r.run) seg.run = r.run;
       if (r.memo) seg.memo = '';
       if (r.sub) seg.sub = r.sub;
+      if (r.planId) seg.planId = r.planId;
       closeSeg(open, now); open.segments.push(seg); await save(); return { at: now };
     }
     const t = body.taskId === 'break' ? BREAK : db.settings.tasks.find(x => x.id === body.taskId);
     if (!t) throw E(404, '작업을 찾을 수 없습니다.');
     const seg = { task: t.id, name: t.name, start: now, end: null };
     if (t.id === 'break' && cur && cur.task !== 'break') { // 쉬기 전에 하던 작업을 기억해 둠
-      seg.resume = { task: cur.task, name: cur.name, ...(cur.item ? { item: cur.item } : {}),
+      seg.resume = { task: cur.task, name: cur.name, ...(cur.planId ? { planId: cur.planId } : {}), ...(cur.item ? { item: cur.item } : {}),
         ...(cur.items ? { items: cur.items.map(({ qty, ...x }) => x) } : {}), ...(cur.run ? { run: cur.run } : {}), ...(cur.memo !== undefined ? { memo: true } : {}), ...(cur.sub ? { sub: cur.sub } : {}) };
     }
     if (t.kind === 'item') {
@@ -312,6 +348,12 @@ async function api(req, url, body, ip, raw) {
       seg.sub = body.sub; seg.name = `${t.name} · ${body.sub}`;
     }
     if (cur && cur.task === t.id && segKey(cur) === segKey(seg)) throw E(409, `이미 ${seg.name} 중입니다.`);
+    if (body.planId && t.id !== 'break') { // 계획의 업무에서 시작: 오늘 계획에 있는 업무여야 함
+      const ok = (planOfToday() ? planOfToday().slots : []).some(sl => sl.items.some(it => it.id === body.planId));
+      if (!ok) throw E(404, '오늘 계획에서 이 업무를 찾을 수 없습니다. 화면을 새로고침해 주세요.');
+      seg.planId = body.planId;
+    }
+    if (cur && cur.planId && t.id !== 'break') markPlanDone(cur.planId, auth.wid); // 휴게가 아니라 다른 작업으로 넘어가면 하던 계획 업무는 끝난 것으로 봄
     closeSeg(open, now); open.segments.push(seg);
     await save(); return { at: now };
   }
@@ -337,6 +379,18 @@ async function api(req, url, body, ip, raw) {
     target.memo = memo; await save(); return {};
   }
   if (route === 'GET /api/items') return { items: db.items };
+  if (route === 'GET /api/plan') { // 그 날짜의 계획 (직원·관리자 모두 볼 수 있음)
+    const date = url.searchParams.get('date'); if (!DATE_RE.test(date || '')) throw E(400, '날짜를 확인하세요.');
+    return { date, plan: planView(db.plans[date], auth) };
+  }
+  if (route === 'POST /api/plan/done') { // 직원이 계획 업무를 직접 완료로 표시 (본인 담당이거나 담당이 없는 업무만)
+    if (auth.role !== 'worker') throw E(403, '직원 계정만 사용할 수 있습니다.');
+    const it = (planOfToday() ? planOfToday().slots : []).flatMap(sl => sl.items).find(x => x.id === body.itemId);
+    if (!it) throw E(404, '업무를 찾을 수 없습니다.');
+    if (it.wids.length && !it.wids.includes(auth.wid)) throw E(403, '다른 사람 담당 업무입니다.');
+    if (!it.done) it.done = { at: Date.now(), by: auth.wid };
+    await save(); return {};
+  }
   if (route === 'POST /api/photos') { // 밀크런·그로스 작업 사진 올리기 (본문은 사진 파일 그대로)
     if (auth.role !== 'worker') throw E(403, '직원 계정만 사용할 수 있습니다.');
     const rid = url.searchParams.get('rid'), start = Number(url.searchParams.get('start'));
@@ -421,6 +475,27 @@ async function api(req, url, body, ip, raw) {
   if (route === 'DELETE /api/admin/milkruns') {
     const type = url.searchParams.get('type') === 'growth' ? 'growth' : 'milkrun';
     db.milkruns = db.milkruns.filter(r => (r.type || 'milkrun') !== type); db.runsAt[type] = Date.now(); await save(); return {};
+  }
+  if (route === 'PUT /api/admin/plan') { // 그 날짜 계획 저장
+    const date = String(body.date || ''); if (!DATE_RE.test(date)) throw E(400, '날짜를 확인하세요.');
+    const plan = cleanPlan(body.plan || {}, db.plans[date]);
+    if (!plan.slots.length && !plan.note) delete db.plans[date]; else db.plans[date] = plan;
+    const lim = kstDate(Date.now() - PLAN_KEEP_DAYS * 864e5); Object.keys(db.plans).forEach(d => { if (d < lim) delete db.plans[d]; }); // 오래된 계획 정리
+    await save(); return { date, plan: planView(db.plans[date], auth) };
+  }
+  if (route === 'POST /api/admin/plan/copy') { // 다른 날 계획을 가져옴 (완료 표시는 빼고). 가져올 날이 비어 있을 때만
+    const from = String(body.from || ''), to = String(body.to || '');
+    if (!DATE_RE.test(from) || !DATE_RE.test(to)) throw E(400, '날짜를 확인하세요.');
+    if (!db.plans[from] || !db.plans[from].slots.length) throw E(404, `${from} 에는 복사할 계획이 없습니다.`);
+    if (db.plans[to] && db.plans[to].slots.length) throw E(409, '그 날짜에는 이미 계획이 있습니다.');
+    const src = JSON.parse(JSON.stringify(db.plans[from]));
+    src.slots.forEach(sl => { sl.id = 's' + hex(4); sl.items.forEach(it => { it.id = 'q' + hex(4); it.done = null; }); });
+    db.plans[to] = { note: '', slots: src.slots }; await save(); return { date: to, plan: planView(db.plans[to], auth) };
+  }
+  if (route === 'POST /api/admin/plan/done') { // 관리자가 완료 표시를 켜거나 끔
+    const it = ((db.plans[String(body.date || '')] || { slots: [] }).slots).flatMap(sl => sl.items).find(x => x.id === body.itemId);
+    if (!it) throw E(404, '업무를 찾을 수 없습니다.');
+    it.done = body.done ? (it.done || { at: Date.now(), by: 'admin' }) : null; await save(); return {};
   }
   if (route === 'GET /api/admin/push/key') return { publicKey: db.settings.vapid.publicKey, count: db.pushSubs.length };
   if (route === 'POST /api/admin/push/subscribe') { // 이 기기에서 알림 받기

@@ -77,6 +77,18 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .run.mr{border-left:5px solid #3b82f6}.run.gr{border-left:5px solid #a855f7}
 .runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
 .tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
+.pi{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--bd);font-size:14px}
+.pi:last-child{border-bottom:0}
+.pi.done{opacity:.55}
+.pi.mine{background:rgba(22,163,74,.10);border-radius:8px;padding:8px}
+.pmain{flex:1;min-width:0;line-height:1.5}
+.pwho{margin-top:2px;display:flex;gap:4px;flex-wrap:wrap}
+.pbtns{display:flex;gap:6px;flex:0 0 auto}
+.tag.mine{background:var(--g);color:#fff}
+.slot{border-left:4px solid var(--bd);padding-left:10px;margin-bottom:10px}
+.slot.now{border-left-color:var(--g);background:rgba(22,163,74,.06);border-radius:0 10px 10px 0}
+.pnote{background:#fef3c7;color:#92400e;border-radius:10px;padding:8px 10px;margin-bottom:8px;font-size:14px}
+.pwk{display:flex;flex-wrap:wrap;gap:4px 14px}
 .phs{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
 .ph{position:relative}
 .ph img{width:76px;height:76px;object-fit:cover;border-radius:8px;background:var(--bd);cursor:pointer;display:block}
@@ -297,6 +309,99 @@ function taskTotals(records){
   }));
   return Object.entries(m).sort((a,b)=>b[1]-a[1]);
 }
+/* ---------- 관리자: 계획 짜기 ---------- */
+ui.planDate=ymd(new Date());ui.plan=null;
+async function loadPlan(){const r=await api('GET','/api/plan?date='+ui.planDate);ui.plan=r.plan;if(ui.tab==='plan'&&S&&S.role==='admin')render()}
+async function savePlan(mut){   // 계획을 고쳐서 바로 저장 (완료 표시는 서버가 유지)
+  const p=JSON.parse(JSON.stringify(ui.plan||{note:'',slots:[]}));mut(p);
+  const r=await api('PUT','/api/admin/plan',{date:ui.planDate,plan:p});ui.plan=r.plan;render();
+}
+const shiftDate=(d,n)=>{const x=new Date(d+'T00:00:00');x.setDate(x.getDate()+n);return ymd(x)};
+function planEditor(){
+  if(!ui.plan){loadPlan().catch(e=>{ui.msg=e.message;ui.err=true;render()});return '<div class="card sub">계획을 불러오는 중…</div>'}
+  const p=ui.plan,all=p.slots.flatMap(sl=>sl.items),wd='일월화수목금토'[new Date(ui.planDate+'T00:00:00').getDay()];
+  const head=`<div class="card"><div class="row" style="align-items:center"><button class="sm ghost" data-act="pdate" data-id="-1" style="flex:0 0 44px">◀</button><input type="date" id="pdate" value="${ui.planDate}" style="margin:0"><button class="sm ghost" data-act="pdate" data-id="1" style="flex:0 0 44px">▶</button></div>
+    <div class="sub" style="margin:8px 0">${ui.planDate.slice(5).replace('-','/')}(${wd}) · 업무 ${all.length}개 · 완료 ${all.filter(i=>i.done).length}개 <button class="sm ghost" data-act="pdate" data-id="0">오늘</button></div>
+    <textarea id="pnote" rows="2" maxlength="300" placeholder="그날 알아 둘 일 (반차, 늦는 입고 …) — 헬퍼 화면 맨 위에 보여요">${esc(p.note)}</textarea>
+    <button class="sm" data-act="pnotesave">메모 저장</button>
+    ${p.slots.length?'':`<div class="sub" style="margin-top:10px">아직 계획이 없어요.</div><div class="row" style="margin-top:6px"><button data-act="pdefault">기본 4차수 만들기</button><button class="ghost" data-act="pcopy">전날 계획 복사</button></div>`}</div>`;
+  const slots=p.slots.map(sl=>`<div class="card slot"><div class="shh"><h2 style="margin:0">${esc(sl.name)} <span class="sub" style="font-weight:400">${sl.from&&sl.to?sl.from+'~'+sl.to:''}</span></h2>
+      <span style="display:flex;gap:6px"><button class="sm ghost" data-act="psedit" data-id="${sl.id}">차수 수정</button><button class="sm danger" data-act="psdel" data-id="${sl.id}">삭제</button></span></div>
+    ${sl.items.map(i=>planItemRow(i,{admin:true})).join('')||'<div class="sub" style="padding:6px 0">업무가 없어요.</div>'}
+    <button class="ghost" style="width:100%;margin-top:8px" data-act="piadd" data-id="${sl.id}">＋ 업무 추가</button></div>`).join('');
+  return head+slots+(p.slots.length?'<button class="ghost" style="width:100%;margin-bottom:12px" data-act="psadd">＋ 차수 추가</button>':'');
+}
+// 차수 추가·수정 창
+function openSlotForm(slId){
+  const sl=slId&&ui.plan.slots.find(x=>x.id===slId),n=ui.plan.slots.length+1,last=ui.plan.slots[n-2];
+  sheetEl().innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="shh"><b>${sl?'차수 수정':'차수 추가'}</b><button class="ghost sm" data-act="closesheet">닫기</button></div>
+    <input id="sfn" placeholder="이름 (예: 1차)" value="${esc(sl?sl.name:n+'차')}" maxlength="20">
+    <div class="row"><input id="sff" type="time" value="${sl?sl.from:(last&&last.to)||'08:00'}"><input id="sft" type="time" value="${sl?sl.to:''}"></div>
+    <button style="width:100%" data-act="psave" data-id="${sl?sl.id:''}">저장</button></div>`;
+}
+// 업무 추가·수정 창
+async function openItemForm(slId,itemId){
+  const sl=ui.plan.slots.find(x=>x.id===slId);if(!sl)return;
+  const it=itemId?sl.items.find(x=>x.id===itemId):null;
+  let items=[];try{items=await loadItems()}catch(e){}
+  const runs=[...(S.milkruns||[]).map(r=>({...r,t:'🚚'})),...(S.growths||[]).map(r=>({...r,t:'📦'}))];
+  const names=S.tasks.map(t=>t.name),cur=it?it.task:'';
+  const itemName=it&&it.itemId?(items.find(x=>x.id===it.itemId)||{}).name||'':'';
+  sheetEl().innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="shh"><b>${it?'업무 수정':'업무 추가'} · ${esc(sl.name)}</b><button class="ghost sm" data-act="closesheet">닫기</button></div>
+    <div class="qlist">
+      <select id="pft">${names.map(n=>`<option ${n===cur?'selected':''}>${esc(n)}</option>`).join('')}<option value="" ${it&&!names.includes(cur)&&cur?'selected':''}>기타 (직접 입력)</option></select>
+      <input id="pfo" placeholder="기타 업무 이름 (위에서 '기타'를 고른 경우)" maxlength="30" value="${esc(it&&!names.includes(cur)?cur:'')}">
+      <input id="pfi" placeholder="내용 (예: 롯데 출고, 코코칩 57L)" maxlength="80" value="${esc(it?it.title:'')}">
+      <div class="row"><input id="pfq" placeholder="수량 (예: 52장)" maxlength="30" value="${esc(it?it.qty:'')}"><input id="pfm" type="number" inputmode="numeric" placeholder="예상 분" value="${it&&it.min?it.min:''}"></div>
+      <div class="sub" style="margin:2px 0 4px">담당 (고르지 않으면 누구나)</div>
+      <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="pfw" value="${w.id}" ${it&&it.wids.includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
+      <div class="sub" style="margin:8px 0 4px">시작 버튼에 연결 (선택)</div>
+      <input id="pfitem" list="pfitems" placeholder="선작업 품목 (이름을 치면 목록이 나와요)" value="${esc(itemName)}"><datalist id="pfitems">${items.slice(0,2000).map(x=>`<option value="${esc(x.name)}">`).join('')}</datalist>
+      <select id="pfrun"><option value="">밀크런·그로스 건 연결 안 함</option>${runs.map(r=>`<option value="${r.id}" ${it&&it.runId===r.id?'selected':''}>${r.t} ${esc(r.center)} · ${runDate(r.date)} · ${esc(r.items.map(x=>x.name).join(', ').slice(0,30))}</option>`).join('')}</select>
+      <input id="pfmemo" placeholder="메모 (선택)" maxlength="120" value="${esc(it?it.memo:'')}">
+    </div><button style="width:100%;margin-top:8px" data-act="pisave" data-sl="${slId}" data-id="${itemId||''}">저장</button></div>`;
+}
+// 계획 업무
+/* ---------- 계획 (관리자가 짜고, 헬퍼가 한눈에 봄) ---------- */
+const nowHM=()=>{const d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes())};
+const inSlot=sl=>sl.from&&sl.to&&nowHM()>=sl.from&&nowHM()<sl.to;
+const planTaskIcon=n=>({'롯데출고':'🚛','대신출고':'🚚','선작업':'📦','밀크런':'🚚','그로스':'📦','용차 준비':'🚐','현장정비':'🧹'})[n]||'▪️';
+function planItemRow(it,opts){
+  const done=it.done,who=it.names&&it.names.length?it.names.map(n=>`<span class="tag ${opts.admin?'':(it.mine?'mine':'')}">${esc(n)}</span>`).join(' '):'<span class="sub">누구나</span>';
+  const label=`<b>${planTaskIcon(it.task)} ${esc(it.task||'')}</b> ${esc(it.title||'')}${it.qty?` <b>${esc(it.qty)}</b>`:''}${it.min?` <span class="sub">${it.min}분</span>`:''}`;
+  const tail=done?`<div class="sub">✓ ${esc(done.by)} ${hm(done.at)} 완료</div>`:'';
+  const memo=it.memo?`<div class="sub">📝 ${esc(it.memo)}</div>`:'';
+  const btns=opts.admin
+    ?`<div class="pbtns"><button class="sm ghost" data-act="pidone" data-id="${it.id}">${done?'완료 취소':'✓ 완료'}</button><button class="sm ghost" data-act="piedit" data-id="${it.id}">수정</button><button class="sm danger" data-act="pidel" data-id="${it.id}">✕</button></div>`
+    :(done?'':`<div class="pbtns">${S.tasks.some(t=>t.name===it.task)?`<button class="sm" data-act="plstart" data-id="${it.id}">시작</button>`:''}<button class="sm ghost" data-act="pldone" data-id="${it.id}">✓</button></div>`);
+  return `<div class="pi ${done?'done':''} ${!opts.admin&&it.mine?'mine':''}"><div class="pmain"><div>${label}</div><div class="pwho">${who}</div>${memo}${tail}</div>${btns}</div>`;
+}
+function planCard(){
+  const p=S.plan;if(!p||(!p.slots.length&&!p.note))return '';
+  const all=p.slots.flatMap(sl=>sl.items),mineN=all.filter(i=>i.mine&&!i.done).length,doneN=all.filter(i=>i.done).length;
+  const onlyMine=ui.planAll?false:true;
+  const slots=p.slots.map(sl=>{
+    const items=sl.items.filter(i=>!onlyMine||i.mine||!i.names.length);
+    if(!items.length&&onlyMine)return '';
+    const now=inSlot(sl);
+    return `<div class="slot ${now?'now':''}"><div class="shh" style="margin:0 0 6px"><b>${esc(sl.name)}</b><span class="sub">${sl.from&&sl.to?sl.from+'~'+sl.to:''} ${now?'<span class="tag mine">지금</span>':''}</span></div>${items.map(i=>planItemRow(i,{})).join('')}</div>`;
+  }).join('');
+  return `<div class="card plan"><div class="shh"><h2 style="margin:0">📋 오늘 계획</h2><span class="sub">내 일 ${mineN}개 남음 · 전체 ${doneN}/${all.length} 완료</span></div>
+    <div class="gtabs" style="margin:8px 0"><button class="${onlyMine?'on':''}" data-act="planview" data-id="mine">내 일</button><button class="${onlyMine?'':'on'}" data-act="planview" data-id="all">전체</button></div>
+    ${p.note?`<div class="pnote">⚠️ ${esc(p.note)}</div>`:''}${slots||'<div class="sub" style="padding:8px 0">내 일은 없어요. "전체"에서 다른 일을 볼 수 있어요.</div>'}</div>`;
+}
+// 계획의 '시작': 연결된 품목·밀크런·그로스가 있으면 바로 시작, 없으면 고르는 창
+function startFromPlan(itemId){
+  const it=(S.plan.slots.flatMap(sl=>sl.items)).find(x=>x.id===itemId);if(!it)return;
+  if(!S.records.find(r=>!r.out))return alert('먼저 출근해 주세요.');
+  const t=S.tasks.find(x=>x.name===it.task);if(!t)return alert('이 업무는 작업 버튼이 없어요. 끝낸 뒤 ✓를 눌러 주세요.');
+  pendingPlan=it.id;
+  if(t.runs){if(it.runId)return startTask({taskId:t.id,milkrunId:it.runId});return openRunSheet(t)}
+  if(t.kind==='item'){if(it.itemId)return startTask({taskId:t.id,itemId:it.itemId});return openItemSheet(t)}
+  if(t.kind==='multi')return openItemSheet(t);
+  if(t.kind==='sub')return openSubSheet(t);
+  return startTask({taskId:t.id});
+}
 // 작업 구간의 품목 목록 (품목 1개 작업과 여러 개 작업을 같은 모양으로)
 const itemsOf=s=>(s&&(s.items||(s.item?[{...s.item,qty:s.qty}]:null)))||[];
 const itemLabel=list=>list.length?list[0].name+(list.length>1?` 외 ${list.length-1}개`:''):'';
@@ -360,6 +465,7 @@ function workerView(){
     <div class="msg ${ui.err?'err':'ok'}" id="msg">${esc(ui.msg)}</div>
     ${open?`<div class="sub" style="text-align:center">출근 ${hm(open.in)} · 근무중</div>`:''}
   </div>
+  ${planCard()}
   ${taskPanel}
   <div class="card"><div class="row"><h2 style="align-self:center">내 근무</h2><input type="month" id="mon" value="${ui.month}"></div>
     <div class="stat"><span>총 근무시간(휴게 제외)</span><b>${fmtMin(tm)}</b></div>
@@ -371,7 +477,7 @@ function workerView(){
 }
 function adminView(){
   const newApps=(S.applications||[]).filter(a=>a.status==='new').length;
-  const tabs=[['today','오늘'],['month','월 정산'],['apps','지원자'+(newApps?` (${newApps})`:'')],['workers','직원'],['settings','설정']];
+  const tabs=[['today','오늘'],['plan','계획'],['month','월 정산'],['apps','지원자'+(newApps?` (${newApps})`:'')],['workers','직원'],['settings','설정']];
   const wm=Object.fromEntries(S.workers.map(w=>[w.id,w]));
   let body='';
   if(ui.tab==='today'){
@@ -419,6 +525,7 @@ function adminView(){
         <table><tr><th>품목</th><th>작업</th><th>수량</th><th>시간</th></tr>${p.map(x=>`<tr><td>${esc(x.item)}</td><td>${esc(x.task)}</td><td>${x.qty}</td><td>${fmtMin(x.min)}</td></tr>`).join('')}</table><div class="sub">여러 품목을 함께 한 시간은 품목 수로 나눠 표시합니다.</div></div>`:''})()}
       ${memoCard(S.records.filter(r=>r.date.startsWith(ui.month)),wm,'이번 달 특이사항')}`;
   }
+  if(ui.tab==='plan')body=planEditor();
   if(ui.tab==='apps'){
     const st={new:'신규',contacted:'연락함',hired:'채용',hold:'보류'};
     const fmtPh=p=>p.length===11?`${p.slice(0,3)}-${p.slice(3,7)}-${p.slice(7)}`:`${p.slice(0,3)}-${p.slice(3,6)}-${p.slice(6)}`;
@@ -492,14 +599,19 @@ function tickSeg(){
 setInterval(tickSeg,1000);
 setInterval(tick,1000);
 setInterval(()=>{ // 관리자 '오늘' 화면은 입력 중이 아닐 때 자동 새로고침
-  if(S&&S.role==='admin'&&(ui.tab==='today'||ui.tab==='apps')&&!document.activeElement.matches('input,select,textarea'))refresh().catch(()=>{});
+  if(document.activeElement.matches('input,select,textarea')||$('#sheet'))return;
+  // 수량·특이사항을 쓰다가 저장 전이면 건드리지 않음
+  if([...document.querySelectorAll('#app .qi, #app #memo')].some(el=>el.value.trim()!==(el.defaultValue||'').trim()))return;
+  if(S&&S.role==='admin'&&(ui.tab==='today'||ui.tab==='apps'))refresh().catch(()=>{});
+  else if(S&&S.role==='admin'&&ui.tab==='plan')loadPlan().catch(()=>{});
+  else if(S&&S.role==='worker'&&!ui.busy)refresh().catch(()=>{});   // 관리자가 계획을 바꾸면 헬퍼 화면에도 반영
 },30000);
 
 /* ---------- 동작 ---------- */
 let ITEMS=null;   // 품목 목록 캐시 (품목 선택 창을 처음 열 때 불러옴)
 async function loadItems(){if(!ITEMS)ITEMS=(await api('GET','/api/items')).items;return ITEMS}
 function sheetEl(){let s=$('#sheet');if(!s){s=document.createElement('div');s.id='sheet';document.body.appendChild(s)}return s}
-function closeSheet(){const s=$('#sheet');if(s)s.remove()}
+function closeSheet(){const s=$('#sheet');if(s)s.remove();pendingPlan=null}
 async function openItemSheet(t){
   const s=sheetEl();
   s.innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="shh"><b>${esc(t.name)} · 품목 선택</b><button class="ghost sm" data-act="closesheet">닫기</button></div><div class="sub">불러오는 중…</div></div>`;
@@ -662,11 +774,14 @@ async function confirmJob(soft){
   if(pend.run&&!(pend.photos||[]).length&&!earlier.some(x=>(x.photos||[]).length))return askPhotos(open,pend);
   return true;
 }
+let pendingPlan=null;   // 계획의 '시작'을 눌러 연 창에서 작업을 고르면 그 계획 업무에 연결됨
 async function startTask(body,soft){
+  const planId=pendingPlan;pendingPlan=null;
+  if(planId&&body.taskId!=='stop'&&body.taskId!=='resume'&&body.taskId!=='break')body.planId=planId;
   try{if(!(await confirmJob(soft)))return;await api('POST','/api/task',body);closeSheet();await refresh()}
   catch(er){alert(er.message);refresh().catch(()=>{})}
 }
-function logout(){token=null;S=null;ITEMS=null;closeSheet();try{localStorage.removeItem(TKEY)}catch(e){}ui.msg='';ui.err=false;render();loadRecruit()}
+function logout(){token=null;S=null;ITEMS=null;ui.plan=null;closeSheet();try{localStorage.removeItem(TKEY)}catch(e){}ui.msg='';ui.err=false;render();loadRecruit()}
 function setMsg(m,err){ui.msg=m;ui.err=!!err;const e=$('#msg');if(e){e.textContent=m;e.className='msg '+(err?'err':'ok')}}
 async function login(body){
   ui.msg='로그인 중… (서버가 쉬고 있었다면 조금 걸려요)';ui.err=false;
@@ -725,7 +840,7 @@ document.addEventListener('click',async e=>{
   else if(act==='alogin')login({admin:true,pin:$('#ap').value});
   else if(act==='logout')logout();
   else if(act==='in'||act==='out')punch(act);
-  else if(act==='tab'){ui.tab=id;render()}
+  else if(act==='tab'){ui.tab=id;render();if(id==='plan')loadPlan().catch(()=>{})}   // 계획 탭은 열 때마다 최신으로
   else if(act==='task'){
     e.preventDefault();
     const t=S.tasks.find(x=>x.id===id);
@@ -753,6 +868,28 @@ document.addEventListener('click',async e=>{
   else if(act==='qskip'){closeSheet();askSheet._res({skip:true})}
   else if(act==='qcancel'){closeSheet();askSheet._res(null)}
   else if(act==='closesheet')closeSheet();
+  else if(act==='pdate'){ui.planDate=id==='0'?ymd(new Date()):shiftDate(ui.planDate,Number(id));ui.plan=null;render()}
+  else if(act==='pnotesave'){const v=$('#pnote').value;run(()=>savePlan(p=>{p.note=v}),'메모를 저장했습니다.')}
+  else if(act==='pdefault')run(()=>savePlan(p=>{p.slots=[['1차','08:00','11:00'],['2차','11:00','13:00'],['3차','13:00','14:00'],['4차','14:00','16:00']].map(([name,from,to])=>({name,from,to,items:[]}))}))
+  else if(act==='pcopy'){const from=shiftDate(ui.planDate,-1);if(confirm(`${from.slice(5).replace('-','/')} 계획을 이 날로 복사할까요? (완료 표시는 빼고 가져와요)`))run(async()=>{const r=await api('POST','/api/admin/plan/copy',{from,to:ui.planDate});ui.plan=r.plan})}
+  else if(act==='psadd')openSlotForm('')
+  else if(act==='psedit')openSlotForm(id)
+  else if(act==='psave'){const v={name:$('#sfn').value,from:$('#sff').value,to:$('#sft').value};closeSheet();run(()=>savePlan(p=>{if(id){const sl=p.slots.find(x=>x.id===id);Object.assign(sl,v)}else p.slots.push({...v,items:[]})}))}
+  else if(act==='psdel'){if(confirm('이 차수와 안의 업무를 모두 지울까요?'))run(()=>savePlan(p=>{p.slots=p.slots.filter(x=>x.id!==id)}))}
+  else if(act==='piadd')openItemForm(id,'')
+  else if(act==='piedit'){const sl=ui.plan.slots.find(x=>x.items.some(i=>i.id===id));if(sl)openItemForm(sl.id,id)}
+  else if(act==='pisave'){
+    const items=await loadItems().catch(()=>[]),sel=$('#pft').value,v={task:sel||$('#pfo').value.trim(),title:$('#pfi').value,qty:$('#pfq').value,min:$('#pfm').value,memo:$('#pfmemo').value,
+      wids:[...document.querySelectorAll('.pfw:checked')].map(x=>x.value),runId:$('#pfrun').value,itemId:((items.find(x=>x.name===$('#pfitem').value.trim())||{}).id)||''};
+    if(!v.task&&!v.title)return alert('작업이나 내용을 적어 주세요.');
+    const sid=b.dataset.sl;closeSheet();
+    run(()=>savePlan(p=>{const sl=p.slots.find(x=>x.id===sid);if(id){const i=sl.items.findIndex(x=>x.id===id);sl.items[i]={...sl.items[i],...v}}else sl.items.push(v)}));
+  }
+  else if(act==='pidel'){if(confirm('이 업무를 지울까요?'))run(()=>savePlan(p=>{p.slots.forEach(sl=>{sl.items=sl.items.filter(i=>i.id!==id)})}))}
+  else if(act==='pidone'){const it=ui.plan.slots.flatMap(sl=>sl.items).find(i=>i.id===id);run(async()=>{await api('POST','/api/admin/plan/done',{date:ui.planDate,itemId:id,done:!it.done});await loadPlan()})}
+  else if(act==='planview'){ui.planAll=id==='all';render()}
+  else if(act==='plstart')startFromPlan(id);
+  else if(act==='pldone')run(()=>api('POST','/api/plan/done',{itemId:id}));
   else if(act==='viewphoto')viewPhoto(id);
   else if(act==='closeview'){if(viewPhoto._back&&askPhotos._res&&askPhotos.ctx){sheetEl().innerHTML=viewPhoto._back;loadPhotos($('#sheet'))}else closeSheet();viewPhoto._back=null}
   else if(act==='recphotos')openRecPhotos(id);
@@ -862,7 +999,8 @@ document.addEventListener('change',async e=>{
     }catch(er){if(st)st.textContent='';alert(er.message);if(!ask)refresh().catch(()=>{})}
     return;
   }
-  if(e.target.id==='mon'&&e.target.value){ui.month=e.target.value;render()}
+  if(e.target.id==='pdate'&&e.target.value){ui.planDate=e.target.value;ui.plan=null;render()}
+  else if(e.target.id==='mon'&&e.target.value){ui.month=e.target.value;render()}
   else if(e.target.classList.contains('appst'))run(()=>api('PATCH','/api/admin/applications/'+e.target.dataset.id,{status:e.target.value}));   // 지원자 상태 변경
 });
 document.addEventListener('keydown',e=>{
