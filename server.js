@@ -71,6 +71,7 @@ async function loadDb() {
   }
   if (!db.milkruns) { db.milkruns = []; changed = true; }
   if (!db.plans) { db.plans = {}; changed = true; } // 날짜별 계획
+  if (!db.contracts) { db.contracts = []; changed = true; } // 헬퍼가 서명한 계약서
   if (!db.settings.workStd) { db.settings.workStd = { '롯데출고': 0.8, '대신출고': 9.5 }; changed = true; } // 수량 1당 걸리는 분 (OPS 계획 화면의 예상 시간에서 맞춤)
   if (!(db.settings.taskVer >= 3)) { // 헬퍼에게 필요 없는 작업 버튼 제거 (한 번만). 지난 기록은 작업 이름이 남아 그대로 보임
     const drop = new Set(REMOVED_TASKS);
@@ -141,7 +142,7 @@ function throttle(ip) { const f = fails.get(ip); if (f && f.n >= 10 && Date.now(
 function fail(ip) { const f = fails.get(ip); if (!f || Date.now() - f.t > 15 * 60e3) fails.set(ip, { n: 1, t: Date.now() }); else f.n++; }
 const pubWorker = w => ({ id: w.id, name: w.name, wage: w.wage });
 // 관리자에게만 보이는 정보: 헬퍼가 직접 가입하며 적은 연락처·계좌·주민번호
-const adminWorker = w => w.kind === 'helper' ? { ...pubWorker(w), kind: 'helper', phone: w.phone, bank: w.bank, acct: decPII(w.acct), rrn: decPII(w.rrn), at: w.at } : pubWorker(w);
+const adminWorker = w => w.kind === 'helper' ? { ...pubWorker(w), kind: 'helper', phone: w.phone, bank: w.bank, acct: decPII(w.acct), rrn: decPII(w.rrn), at: w.at, contract: (c => c ? { at: c.at, admin: !!c.adminSig } : null)(contractOf(w.id)) } : pubWorker(w);
 const BANKS = ['국민', '신한', '우리', '하나', '농협', '기업', '카카오뱅크', '토스뱅크', '케이뱅크', '새마을금고', '우체국', 'SC제일', '신협', '수협', '부산', '대구', '광주', '경남', '전북', '제주', '기타'];
 function rrnOk(d) { // 13자리, 생년월일 모양, 성별 자리(1~8) 확인
   if (!/^\d{13}$/.test(d)) return false;
@@ -157,6 +158,27 @@ const BREAK = { id: 'break', name: '휴게' };
 // kind: 'item' = 품목 1개 + 수량, 'multi' = 품목 여러 개 + 각각 수량, 'memo' = 특이사항 입력, 'sub' = 세부 작업 선택, '' = 일반
 const newTask = (name, kind, subs) => ({ id: 't' + crypto.randomBytes(5).toString('hex'), name, kind: kind || '', ...(subs && subs.length ? { subs } : {}) });
 const TASK_META = { '선작업': { kind: 'item' }, '밀크런': { kind: 'multi', runs: 'milkrun' }, '그로스': { kind: 'multi', runs: 'growth' }, '쉽먼트': { kind: 'multi' }, '밀크런 이슈': { kind: 'memo' }, '운영관리': { kind: 'sub', subs: ['회의', '사무업무', '쿠팡서류'] } };
+/* ---------- 헬퍼 계약서 (비수기 헬퍼 계약서 양식) ---------- */
+const CONTRACT = {
+  ver: 1, title: '임시 헬퍼 고용계약서', company: '주식회사 봄찬', addr: '경기도 용인시 처인구 양지읍 한터로439번길 40-21',
+  steps: [['근무 시작', '담당자에게 오늘 작업 내용을 확인'], ['작업 진행', '작업시간·수량·업무 내용을 정확히 기록'], ['근무 종료', '담당자 확인 후 급여와 재출근 여부 결정']],
+  pay: [['급여 방식', '전 업무 시급제'], ['기본 시급', '{wage}원'], ['적용 업무', '물류센터 내 모든 업무'], ['급여 계산', '실제 근무시간 × {wage}원']],
+  stop: ['규정된 속도로 작업이 진행되지 않을 때', '정해진 시간 내 완료가 어렵다고 판단될 때'], stopNote: '당일 업무 성과에 따라 재출근 여부가 결정됩니다.',
+  intro: '주식회사 봄찬(이하 “갑”)과 {name}(이하 “을”)은 다음과 같이 계약을 체결한다.',
+  articles: [
+    ['제1조 목적', '본 계약은 “갑”이 “을”에게 의뢰한 물류센터 업무와 관련하여 필요한 사항을 정하는 것을 목적으로 한다.'],
+    ['제2조 계약기간', '계약기간은 {from} ~ {to}로 하며, 갑과 을의 합의에 따라 연장할 수 있다.'],
+    ['제3조 계약금액', '모든 업무는 시간당 급여로 적용하며, 기본 시급은 {wage}원으로 한다.'],
+    ['제4조 계약 해지 및 귀가조치', '다음 각 호에 해당하는 경우 계약을 해지하고 즉시 귀가조치할 수 있다.\n① 규정된 속도로 작업 진행이 이루어지지 않을 때\n② 정해진 시간 내 작업 완료가 불가능하다고 판단될 때'],
+    ['제5조 손해배상', '“을”의 귀책사유로 계약이 불이행되거나 “갑”에 손해를 야기한 경우, “을”은 “갑”이 제시한 손해배상의 책임을 진다.'],
+  ],
+};
+const contractWage = () => Number(db.settings.contractWage) || 12000;
+const contractOf = wid => db.contracts.find(c => c.wid === wid);
+const needsContract = auth => { if (auth.role !== 'worker') return false; const w = db.workers.find(x => x.id === auth.wid); return !!(w && w.kind === 'helper' && !contractOf(w.id)); };
+const sigOk = v => { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(v || '')); if (!m || v.length > 150000) return false; const b = Buffer.from(m[1], 'base64'); return b.length > 200 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])); };
+const mask = (t, keep) => t ? t.slice(0, keep) + '*'.repeat(Math.max(0, t.length - keep)) : '';
+const contractView = c => ({ id: c.id, wid: c.wid, at: c.at, ver: c.ver, name: c.name, phone: c.phone, addr: c.addr, from: c.from, to: c.to, wage: c.wage, bank: c.bank, acct: decPII(c.acct), rrn: decPII(c.rrn), sig: c.sig, adminSig: c.adminSig || null, adminAt: c.adminAt || null, ip: c.ip, hash: c.hash });
 /* ---------- 알바 지원 ---------- */
 const APP_STATUS = ['new', 'contacted', 'hired', 'hold'];
 const APP_KEEP_DAYS = 180; // 지원자 정보 보관 기간 (지원 화면의 동의 문구와 같아야 함)
@@ -299,9 +321,9 @@ const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) th
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, workStd: s.workStd || {}, applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
-  return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: pubWorker(me), plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
+  return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: { ...pubWorker(me), needContract: me.kind === 'helper' && !contractOf(me.id) }, plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
 }
 
 /* ---------- API ---------- */
@@ -359,8 +381,32 @@ async function api(req, url, body, ip, raw) {
   if (!auth) throw E(401, '로그인이 필요합니다.');
   if (route === 'GET /api/state') return state(auth);
 
+  if (route === 'GET /api/contract') { // 계약서 문구 (+ 헬퍼 본인이 가입 때 적은 정보, 주민번호·계좌는 가려서)
+    const out = { ...CONTRACT, wage: contractWage(), today: kstDate(Date.now()) };
+    if (auth.role === 'worker') { const w = db.workers.find(x => x.id === auth.wid); if (w && w.kind === 'helper') out.me = { name: w.name, phone: w.phone, bank: w.bank, acct: mask(decPII(w.acct), 4), rrn: mask(decPII(w.rrn), 6), signed: !!contractOf(w.id) }; }
+    return out;
+  }
+  if (route === 'POST /api/contract/sign') {
+    const w = auth.role === 'worker' && db.workers.find(x => x.id === auth.wid);
+    if (!w || w.kind !== 'helper') throw E(403, '헬퍼만 서명할 수 있습니다.');
+    if (contractOf(w.id)) throw E(409, '이미 서명한 계약서가 있습니다.');
+    const from = String(body.from || ''), to = String(body.to || ''), addr = String(body.addr || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) throw E(400, '계약기간 시작일과 종료일을 골라 주세요.');
+    if (to < from) throw E(400, '종료일이 시작일보다 빠릅니다.');
+    if (addr.length < 5 || addr.length > 120) throw E(400, '주소를 5자 이상 입력해 주세요.');
+    if (body.agree !== true) throw E(400, '계약 내용을 확인하고 동의해 주세요.');
+    if (!sigOk(body.sig)) throw E(400, '서명을 해 주세요.');
+    const wage = contractWage(), at = Date.now();
+    const hash = crypto.createHash('sha256').update(JSON.stringify([CONTRACT.ver, w.name, w.phone, w.bank, decPII(w.acct), decPII(w.rrn), addr, from, to, wage, at, crypto.createHash('sha256').update(body.sig).digest('hex')])).digest('hex');
+    const c = { id: 'c' + crypto.randomBytes(6).toString('hex'), wid: w.id, at, ver: CONTRACT.ver, name: w.name, phone: w.phone, addr, from, to, wage, bank: w.bank, acct: w.acct, rrn: w.rrn, sig: body.sig, ip, hash };
+    if (db.settings.adminSig) { c.adminSig = db.settings.adminSig; c.adminAt = at; } // 관리자 서명이 등록돼 있으면 같이 찍음
+    db.contracts.push(c); w.wage = wage; await save();
+    sendPush({ title: '✍️ 계약서 서명', body: `${w.name}님이 계약서에 서명했어요`, tab: 'workers' }).catch(() => {});
+    return { ok: true };
+  }
   if (route === 'POST /api/punch') {
     if (auth.role !== 'worker') throw E(403, '직원 계정만 사용할 수 있습니다.');
+    if (needsContract(auth)) throw E(403, '먼저 계약서에 서명해 주세요.');
     const s = db.settings; let loc = null;
     if (s.lat != null) {
       const lat = Number(body.lat), lng = Number(body.lng);
@@ -381,7 +427,8 @@ async function api(req, url, body, ip, raw) {
     await save(); return { at: now };
   }
 
-  if (route === 'POST /api/task') { // 작업 시작/전환 (taskId 'stop' 이면 작업 종료)
+  if (route === 'POST /api/task') {
+    if (needsContract(auth)) throw E(403, '먼저 계약서에 서명해 주세요.'); // 작업 시작/전환 (taskId 'stop' 이면 작업 종료)
     if (auth.role !== 'worker') throw E(403, '직원 계정만 사용할 수 있습니다.');
     const open = db.records.find(r => r.wid === auth.wid && !r.out);
     if (!open) throw E(409, '먼저 출근해 주세요.');
@@ -527,7 +574,7 @@ async function api(req, url, body, ip, raw) {
   }
   if ((mm = /^(PATCH|DELETE) \/api\/admin\/workers\/(\w+)$/.exec(route))) {
     const w = db.workers.find(x => x.id === mm[2]); if (!w) throw E(404, '직원을 찾을 수 없습니다.');
-    if (mm[1] === 'DELETE') { const gone = db.records.filter(r => r.wid === w.id); db.workers = db.workers.filter(x => x !== w); db.records = db.records.filter(r => r.wid !== w.id); await delPhotos(photoIdsOf(gone)); }
+    if (mm[1] === 'DELETE') { const gone = db.records.filter(r => r.wid === w.id); db.workers = db.workers.filter(x => x !== w); db.records = db.records.filter(r => r.wid !== w.id); db.contracts = db.contracts.filter(c => c.wid !== w.id); await delPhotos(photoIdsOf(gone)); }
     else {
       if (body.pin != null) { if (!validPin(body.pin)) throw E(400, 'PIN은 숫자 4~8자리입니다.'); w.pin = hashPin(body.pin); }
       if (body.wage != null) { const x = parseInt(body.wage, 10); if (!(x > 0)) throw E(400, '시급을 확인하세요.'); w.wage = x; }
@@ -573,6 +620,17 @@ async function api(req, url, body, ip, raw) {
     const it = ((db.plans[String(body.date || '')] || { slots: [] }).slots).flatMap(sl => sl.items).find(x => x.id === body.itemId);
     if (!it) throw E(404, '업무를 찾을 수 없습니다.');
     it.done = body.done ? (it.done || { at: Date.now(), by: 'admin' }) : null; await save(); return {};
+  }
+  if (route === 'POST /api/admin/signature') { // 관리자(감독자) 서명 등록: 이후 헬퍼가 서명할 때 자동으로 같이 찍힘
+    if (body.clear) { delete db.settings.adminSig; await save(); return { ok: true }; }
+    if (!sigOk(body.sig)) throw E(400, '서명을 해 주세요.');
+    db.settings.adminSig = body.sig; await save(); return { ok: true };
+  }
+  if ((mm = /^GET \/api\/admin\/contract\/(\w+)$/.exec(route))) { const c = contractOf(mm[1]); if (!c) throw E(404, '서명한 계약서가 없습니다.'); return { contract: contractView(c), tpl: { ...CONTRACT } }; }
+  if ((mm = /^POST \/api\/admin\/contract\/(\w+)\/countersign$/.exec(route))) { // 이미 서명된 계약서에 관리자 서명 추가
+    const c = contractOf(mm[1]); if (!c) throw E(404, '서명한 계약서가 없습니다.');
+    if (!db.settings.adminSig) throw E(400, '먼저 설정 탭에서 관리자 서명을 등록해 주세요.');
+    c.adminSig = db.settings.adminSig; c.adminAt = Date.now(); await save(); return { ok: true };
   }
   if (route === 'PUT /api/admin/workstd') { // 작업 기준(수량 1당 분). 비우거나 0이면 기준 없음
     const std = {}; for (const [k, v] of Object.entries(body.std && typeof body.std === 'object' ? body.std : {})) {

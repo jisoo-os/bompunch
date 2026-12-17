@@ -78,6 +78,11 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
 .tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
 .act{color:var(--g)}
+.ct{font-size:14px;line-height:1.7}.ct h3{margin:14px 0 4px;font-size:15px}.ct table{width:100%;border-collapse:collapse;margin:8px 0}
+.ct td,.ct th{border:1px solid #d9d9d9;padding:6px 8px;vertical-align:middle;text-align:left;font-size:13px}.ct th{background:#f6f6f6;width:34%;font-weight:600}
+.ct img.sg{max-height:70px;max-width:100%;display:block;background:#fff;border-radius:4px;padding:2px}.ct .art{margin:6px 0}.ct input{margin:0}
+canvas.pad{width:100%;height:150px;border:1px dashed #999;border-radius:8px;background:#fff;touch-action:none;display:block}
+@media print{#sheet,#sheet *{color:#000!important;background:#fff!important}body>*:not(#sheet){display:none!important}#sheet .shbg,#sheet .noprint{display:none!important}#sheet .sh{position:static!important;max-height:none!important;overflow:visible!important;box-shadow:none!important;width:auto!important;transform:none!important}}
 .ld{margin:6px 0 4px}
 .ld table{font-size:12px}
 .ld th,.ld td{padding:3px 6px;text-align:right;white-space:nowrap}
@@ -187,8 +192,13 @@ function render(){
   a.className='wrap'+(S&&S.role==='admin'?' wide':'');
   if(token&&!S){a.innerHTML=splashView();return}   // 로그인된 사람에게 서버 응답 전에 로그인 화면이 보이지 않게
   if(!token||!S){a.innerHTML=loginView();return}
+  if(S.role==='worker'&&S.me&&S.me.needContract){   // 헬퍼는 계약서에 서명해야 시작할 수 있음
+    a.innerHTML=contractScreen();initPads();
+    if(!ui.ct&&!ui.ctLoading){ui.ctLoading=true;api('GET','/api/contract').then(r=>{ui.ct=r;ui.ctLoading=false;render()}).catch(e=>{ui.ctLoading=false;ui.msg=e.message;ui.err=true})}
+    return;
+  }
   a.innerHTML=S.role==='admin'?adminView():workerView();
-  tick();tickSeg();loadPhotos();
+  tick();tickSeg();loadPhotos();initPads();
   if($('#pushinfo'))updatePushUi();
 }
 /* ---------- 설치 안내 (홈 화면에 추가) ---------- */
@@ -513,6 +523,87 @@ function segDesc(s){
 const taskRows=(list,fmt=fmtMin)=>list.map(([n,m])=>`<div class="stat"><span>${esc(n)}</span><b>${fmt(m)}</b></div>`).join('');
 const curSeg=r=>r&&(r.segments||[]).find(s=>!s.end);
 
+/* ---------- 계약서 · 전자서명 ---------- */
+function initPads(){
+  document.querySelectorAll('canvas.pad').forEach(c=>{
+    if(c._ok)return;c._ok=1;c.width=600;c.height=300;
+    const g=c.getContext('2d');g.lineWidth=5;g.lineCap='round';g.lineJoin='round';g.strokeStyle='#111';
+    let on=false;
+    const pt=e=>{const r=c.getBoundingClientRect();return [(e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height]};
+    c.addEventListener('pointerdown',e=>{e.preventDefault();on=true;c.setPointerCapture(e.pointerId);const [x,y]=pt(e);g.beginPath();g.moveTo(x,y);g.lineTo(x+.1,y+.1);g.stroke();c.dataset.has='1'});
+    c.addEventListener('pointermove',e=>{if(!on)return;e.preventDefault();const [x,y]=pt(e);g.lineTo(x,y);g.stroke()});
+    const end=()=>{on=false};c.addEventListener('pointerup',end);c.addEventListener('pointercancel',end);
+  });
+}
+function padClear(id){const c=$('#'+id);if(!c)return;c.getContext('2d').clearRect(0,0,c.width,c.height);c.dataset.has=''}
+function padData(id){const c=$('#'+id);return c&&c.dataset.has?c.toDataURL('image/png'):''}
+// 계약서 본문 + 서명 표. d: 채울 값, rows: 입력 칸을 직접 넣을 때 쓰는 HTML(없으면 d 값으로 표시)
+function contractDoc(T,d,rows){
+  const f=t=>esc(t).replace(/\{name\}/g,`<b>${esc(d.name||'')}</b>`).replace(/\{from\}/g,`<b>${esc(d.from||'____년 __월 __일')}</b>`).replace(/\{to\}/g,`<b>${esc(d.to||'____년 __월 __일')}</b>`).replace(/\{wage\}/g,Number(d.wage||T.wage).toLocaleString('ko-KR')).replace(/\n/g,'<br>');
+  const kd=v=>v?v.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$1년 $2월 $3일'):'';
+  const img=v=>v?`<img class="sg" src="${v}" alt="서명">`:'<span class="sub">(서명 대기)</span>';
+  const sg=d.sig?img(d.sig):'';
+  return `<div class="ct">
+    <h3>임시 헬퍼 근무·급여 안내</h3>
+    <table>${T.steps.map((x,i)=>`<tr><th>${i+1}. ${esc(x[0])}</th><td>${esc(x[1])}</td></tr>`).join('')}</table>
+    <table>${T.pay.map(x=>`<tr><th>${esc(x[0])}</th><td>${f(x[1])}</td></tr>`).join('')}</table>
+    <div class="sub" style="color:var(--red)"><b>작업 중단 및 즉시 귀가될 수 있는 경우</b><br>${T.stop.map(x=>'• '+esc(x)).join('<br>')}<br>※ ${esc(T.stopNote)}</div>
+    <h3 style="font-size:17px;margin-top:18px">${esc(T.title)}</h3>
+    <div class="art">${f(T.intro)}</div>
+    ${T.articles.map(a=>`<div class="art"><b>${esc(a[0])}</b><br>${f(a[1])}</div>`).join('')}
+    <h3>계약 및 개인정보 작성</h3>
+    <table>${rows||`
+      <tr><th>계약일자</th><td>${esc(d.date||'')}</td></tr>
+      <tr><th>계약기간</th><td>${esc(kd(d.from))} ~ ${esc(kd(d.to))}</td></tr>
+      <tr><th>회사명</th><td>${esc(T.company)}</td></tr><tr><th>회사 주소</th><td>${esc(T.addr)}</td></tr>
+      <tr><th>감독자 서명</th><td>${img(d.adminSig)}</td></tr>
+      <tr><th>계약자명 / 연락처</th><td>${esc(d.name||'')} / ${esc(d.phone||'')}</td></tr>
+      <tr><th>주소</th><td>${esc(d.addr||'')}</td></tr>
+      <tr><th>주민등록번호</th><td>${esc(d.rrn||'')}</td></tr>
+      <tr><th>은행명 / 계좌번호</th><td>${esc(d.bank||'')} ${esc(d.acct||'')}</td></tr>
+      <tr><th>계약자 서명</th><td>${sg}</td></tr>`}</table></div>`;
+}
+function contractScreen(){
+  const head=`<div class="shh" style="margin-bottom:8px"><b>🌸 봄펀치</b><button class="ghost sm" data-act="logout">로그아웃</button></div>`;
+  const T=ui.ct;
+  if(!T)return head+`<div class="card sub">${ui.msg?esc(ui.msg):'계약서를 불러오는 중…'}</div>`;
+  const m=T.me||{};
+  const rows=`<tr><th>계약일자</th><td>${T.today.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$1년 $2월 $3일')}</td></tr>
+    <tr><th>계약기간</th><td><input type="date" id="cf" value="${T.today}"> ~ <input type="date" id="ct2"></td></tr>
+    <tr><th>회사명</th><td>${esc(T.company)}</td></tr><tr><th>회사 주소</th><td>${esc(T.addr)}</td></tr>
+    <tr><th>감독자 서명</th><td><span class="sub">관리자가 서명해요</span></td></tr>
+    <tr><th>계약자명 / 연락처</th><td>${esc(m.name)} / ${esc(m.phone)}</td></tr>
+    <tr><th>주소</th><td><input id="caddr" placeholder="사는 곳 주소" maxlength="120" autocomplete="street-address"></td></tr>
+    <tr><th>주민등록번호</th><td>${esc(m.rrn)}</td></tr>
+    <tr><th>은행명 / 계좌번호</th><td>${esc(m.bank)} ${esc(m.acct)}</td></tr>`;
+  return head+`<div class="card"><h2>✍️ 계약서 서명</h2><div class="sub" style="margin-bottom:8px">내용을 읽고 맨 아래에 서명하면 시작할 수 있어요. 주민번호·계좌는 가입 때 적은 내용이에요.</div>
+    ${contractDoc(T,{name:m.name,wage:T.wage},rows)}
+    <div style="margin:10px 0 4px"><b>계약자 서명</b> <span class="sub">(아래 칸에 손가락으로 서명)</span></div>
+    <canvas class="pad" id="cpad"></canvas>
+    <div class="row" style="margin:6px 0"><button class="ghost sm" data-act="padclear" data-id="cpad">서명 지우기</button></div>
+    <label class="agree"><input type="checkbox" id="cagree"><span>계약서 내용을 모두 읽고 동의하며, 위 서명이 제 서명임을 확인합니다.</span></label>
+    <button style="width:100%" id="csign" data-act="ctsign">서명하고 시작하기</button></div>`;
+}
+async function ctSign(){
+  const btn=$('#csign');
+  const sig=padData('cpad');if(!sig)return alert('서명을 해 주세요.');
+  btn.disabled=true;
+  try{await api('POST','/api/contract/sign',{from:$('#cf').value,to:$('#ct2').value,addr:$('#caddr').value,sig,agree:$('#cagree').checked});
+    ui.ct=null;ui.tab='today';await refresh()}
+  catch(e){btn.disabled=false;alert(e.message)}
+}
+async function viewContract(wid){
+  const s=sheetEl();s.innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="sub">불러오는 중…</div></div>`;
+  try{
+    const {contract:c,tpl}=await api('GET','/api/admin/contract/'+wid);
+    const dt=t=>new Date(t).toLocaleString('ko-KR');
+    s.innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh">
+      <div class="shh noprint"><b>📄 ${esc(c.name)} 계약서</b><button class="ghost sm" data-act="closesheet">닫기</button></div>
+      ${contractDoc(tpl,{...c,date:new Date(c.at).toLocaleDateString('ko-KR',{year:'numeric',month:'long',day:'numeric'}),rrn:fmtRrn(c.rrn)})}
+      <div class="sub" style="margin-top:8px;font-size:11px">전자서명 ${dt(c.at)}${c.adminAt?' · 관리자 서명 '+dt(c.adminAt):''}<br>접속 IP ${esc(c.ip||'')} · 문서 확인값 ${esc((c.hash||'').slice(0,16))}…</div>
+      <div class="row noprint" style="margin-top:10px"><button data-act="ctprint">🖨 인쇄 / PDF로 저장</button>${!c.adminSig?`<button class="ghost" data-act="ctcounter" data-id="${wid}">✍️ 관리자 서명 넣기</button>`:''}</div></div>`;
+  }catch(e){closeSheet();alert(e.message)}
+}
 function workerView(){
   const w=S.me;
   const open=S.records.find(r=>!r.out);
@@ -624,7 +715,8 @@ function adminView(){
     const hcards=helpers.map(w=>`<div class="card"><div class="shh"><b>${esc(w.name)}</b><span class="sub">시급 ${won(w.wage)} · 가입 ${new Date(w.at).toLocaleDateString('ko-KR',{month:'numeric',day:'numeric'})}</span></div>
       <div style="margin:6px 0">📞 <a href="tel:${w.phone}">${fp(w.phone)}</a> · <a href="sms:${w.phone}">문자</a></div>
       <div style="margin-bottom:4px">🏦 ${esc(w.bank)} ${esc(w.acct)} <button class="sm ghost" data-act="cp" data-v="${esc(w.acct)}" style="padding:2px 8px">복사</button></div>
-      <div style="margin-bottom:8px">🪪 ${esc(fmtRrn(w.rrn))||'<span class="sub">(확인 불가)</span>'}</div>
+      <div style="margin-bottom:6px">🪪 ${esc(fmtRrn(w.rrn))||'<span class="sub">(확인 불가)</span>'}</div>
+      <div style="margin-bottom:8px">${w.contract?`✍️ 계약서 서명함 (${new Date(w.contract.at).toLocaleDateString('ko-KR',{month:'numeric',day:'numeric'})})${w.contract.admin?' · 관리자 서명 ✓':' · <span style="color:var(--red)">관리자 서명 전</span>'} <button class="sm" data-act="viewct" data-id="${w.id}" style="padding:2px 10px">계약서 보기</button>`:'<span style="color:var(--red)">✍️ 계약서 아직 서명 안 함</span>'}</div>
       <div class="row"><button class="sm ghost" data-act="wage" data-id="${w.id}">시급</button><button class="sm danger" data-act="delw" data-id="${w.id}">삭제</button></div></div>`).join('');
     const rows=staff.map(w=>`<tr><td>${esc(w.name)}</td><td>${won(w.wage)}</td>
       <td><button class="sm ghost" data-act="wage" data-id="${w.id}">시급</button> <button class="sm ghost" data-act="resetpin" data-id="${w.id}">PIN 재설정</button> <button class="sm danger" data-act="delw" data-id="${w.id}">삭제</button></td></tr>`).join('');
@@ -639,6 +731,10 @@ function adminView(){
       <div class="sub" id="pushinfo">확인 중…</div><div class="row" id="pushbtns" style="margin-top:8px"></div>
       <div class="sub" style="margin-top:8px">알림을 켠 기기 ${S.pushCount}대 · 새 알바 지원이 오면 폰 화면에 알림이 떠요 (전화번호는 알림에 나오지 않아요).</div></div>
       ${runCard('milkrun',S.milkruns)}${runCard('growth',S.growths)}
+      <div class="card"><h2>✍️ 관리자(감독자) 서명</h2>
+      <div class="sub" style="margin-bottom:8px">${S.hasAdminSig?'✅ 서명이 등록돼 있어요. 헬퍼가 계약서에 서명하면 자동으로 같이 찍혀요. 다시 하면 새 서명으로 바뀌어요.':'아직 등록 전이에요. 한 번 서명해 두면 헬퍼가 서명할 때마다 자동으로 같이 찍혀요.'}</div>
+      <canvas class="pad" id="admpad"></canvas>
+      <div class="row" style="margin-top:6px"><button class="ghost sm" data-act="padclear" data-id="admpad">지우기</button><button data-act="savesig">서명 저장</button>${S.hasAdminSig?'<button class="ghost sm danger" data-act="clearsig">등록 삭제</button>':''}</div></div>
       <div class="card"><h2>⏱ 작업 기준 (수량 1당 걸리는 분)</h2>
       <div class="sub" style="margin-bottom:8px">계획 업무의 수량(예: 52장)에 곱해서 <b>예상 분을 자동으로</b> 채워요. 예상 분을 직접 적으면 그 값이 우선이에요. 롯데·대신 기본값은 OPS 계획 화면의 예상 시간에서 맞췄어요. 비워 두면 자동 계산을 안 해요.</div>
       ${S.tasks.map(t=>`<div class="qrow"><b>${esc(t.name)}</b><input class="wstd" data-t="${esc(t.name)}" type="number" step="0.1" min="0" inputmode="decimal" placeholder="없음" value="${S.workStd&&S.workStd[t.name]!=null?S.workStd[t.name]:''}"></div>`).join('')}
@@ -935,6 +1031,13 @@ document.addEventListener('click',async e=>{
   else if(act==='hlogin')login({helper:true,name:$('#hn').value,phone:normPhone($('#hph').value)});
   else if(act==='hsignup')hsignup();
   else if(act==='copyhelper'){navigator.clipboard.writeText(location.origin+'/').then(()=>alert('앱 주소를 복사했어요. 헬퍼에게 보내 주세요.'),()=>alert('복사하지 못했어요.'))}
+  else if(act==='padclear')padClear(id)
+  else if(act==='ctsign')ctSign()
+  else if(act==='viewct')viewContract(id)
+  else if(act==='ctprint')window.print()
+  else if(act==='ctcounter'){try{await api('POST','/api/admin/contract/'+id+'/countersign');await refresh();viewContract(id)}catch(er){alert(er.message)}}
+  else if(act==='savesig'){const sig=padData('admpad');if(!sig)return alert('서명을 해 주세요.');run(()=>api('POST','/api/admin/signature',{sig}),'관리자 서명을 저장했어요. 앞으로 헬퍼가 서명하면 같이 찍혀요.')}
+  else if(act==='clearsig'){if(confirm('저장된 관리자 서명을 지울까요? 이미 서명된 계약서에는 영향이 없어요.'))run(()=>api('POST','/api/admin/signature',{clear:true}))}
   else if(act==='hmode'){ui.hmode=id;ui.msg='';render()}
   else if(act==='cp'){navigator.clipboard.writeText(b.dataset.v||'').then(()=>alert('복사했어요.'),()=>alert('복사하지 못했어요.'))}
   else if(act==='alogin')login({admin:true,pin:$('#ap').value});
