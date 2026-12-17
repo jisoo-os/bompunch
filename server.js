@@ -174,6 +174,8 @@ const CONTRACT = {
     ['제5조 손해배상', '“을”의 귀책사유로 계약이 불이행되거나 “갑”에 손해를 야기한 경우, “을”은 “갑”이 제시한 손해배상의 책임을 진다.'],
   ],
 };
+// 휴게 자동 차감: 휴게 버튼을 안 눌렀을 때 쓰는 규칙. 기본은 근로기준법(4시간 30분, 8시간 60분)
+const breakRule = () => db.settings.breakRule || [{ h: 4, m: 30 }, { h: 8, m: 60 }];
 const contractWage = () => Number(db.settings.contractWage) || 12000;
 const contractOf = wid => db.contracts.find(c => c.wid === wid);
 const needsContract = auth => { if (auth.role !== 'worker') return false; const w = db.workers.find(x => x.id === auth.wid); return !!(w && w.kind === 'helper' && !contractOf(w.id)); };
@@ -322,9 +324,9 @@ const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) th
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, payments: db.payments, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null, breakRule: breakRule() }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, payments: db.payments, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
-  return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: { ...pubWorker(me), needContract: me.kind === 'helper' && !contractOf(me.id) }, plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
+  return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null, breakRule: breakRule() }, tasks: s.tasks, me: { ...pubWorker(me), needContract: me.kind === 'helper' && !contractOf(me.id) }, plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
 }
 
 /* ---------- API ---------- */
@@ -621,6 +623,12 @@ async function api(req, url, body, ip, raw) {
     const it = ((db.plans[String(body.date || '')] || { slots: [] }).slots).flatMap(sl => sl.items).find(x => x.id === body.itemId);
     if (!it) throw E(404, '업무를 찾을 수 없습니다.');
     it.done = body.done ? (it.done || { at: Date.now(), by: 'admin' }) : null; await save(); return {};
+  }
+  if (route === 'PUT /api/admin/breakrule') { // 휴게 자동 차감 규칙 (두 단계)
+    const r = Array.isArray(body.rule) ? body.rule.slice(0, 2).map(x => ({ h: Number(x.h), m: Math.round(Number(x.m)) })) : [];
+    if (r.length !== 2 || r.some(x => !(x.h >= 1 && x.h <= 24) || !(x.m >= 0 && x.m <= 240))) throw E(400, '시간(1~24)과 분(0~240)을 확인해 주세요.');
+    if (!(r[1].h > r[0].h)) throw E(400, '두 번째 기준 시간이 첫 번째보다 커야 해요.');
+    db.settings.breakRule = r; await save(); return { rule: r };
   }
   if (route === 'POST /api/admin/pay') { // 헬퍼 주별 결제완료 체크 (실제 송금은 관리자가 직접 하고 여기서는 표시만)
     const w = db.workers.find(x => x.id === body.wid); if (!w) throw E(404, '헬퍼를 찾을 수 없습니다.');
