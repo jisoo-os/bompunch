@@ -555,7 +555,7 @@ function workerView(){
 }
 function adminView(){
   const newApps=(S.applications||[]).filter(a=>a.status==='new').length;
-  const tabs=[['today','오늘'],['plan','계획'],['month','월 정산'],['apps','지원자'+(newApps?` (${newApps})`:'')],['workers','직원'],['settings','설정']];
+  const tabs=[['today','오늘'],['plan','계획'],['month','월 정산'],['apps','지원자'+(newApps?` (${newApps})`:'')],['workers','헬퍼'+(S.workers.filter(w=>w.kind==='helper').length?` ${S.workers.filter(w=>w.kind==='helper').length}`:'')],['settings','설정']];
   const wm=Object.fromEntries(S.workers.map(w=>[w.id,w]));
   let body='';
   if(ui.tab==='today'){
@@ -628,12 +628,9 @@ function adminView(){
       <div class="row"><button class="sm ghost" data-act="wage" data-id="${w.id}">시급</button><button class="sm danger" data-act="delw" data-id="${w.id}">삭제</button></div></div>`).join('');
     const rows=staff.map(w=>`<tr><td>${esc(w.name)}</td><td>${won(w.wage)}</td>
       <td><button class="sm ghost" data-act="wage" data-id="${w.id}">시급</button> <button class="sm ghost" data-act="resetpin" data-id="${w.id}">PIN 재설정</button> <button class="sm danger" data-act="delw" data-id="${w.id}">삭제</button></td></tr>`).join('');
-    body=`<div class="card"><h2>직원 추가</h2>
-      <input id="nn" placeholder="이름"><div class="row"><input id="np" inputmode="numeric" maxlength="8" placeholder="PIN(숫자 4~8자리)"><input id="nw" inputmode="numeric" placeholder="시급" value="${S.settings.minWage}"></div>
-      <button style="width:100%" data-act="addw">추가</button></div>
-      <div class="card scroll"><table><tr><th>이름</th><th>시급</th><th></th></tr>${rows||'<tr><td colspan=3 class="sub">등록된 직원이 없습니다</td></tr>'}</table></div>
-      <h2 style="margin:14px 4px 6px">🙌 헬퍼 (${helpers.length}명) <span class="sub" style="font-weight:400">스스로 가입한 사람 · 이름·연락처·계좌·주민번호</span></h2>
-      ${hcards||'<div class="card sub">아직 가입한 헬퍼가 없습니다.</div>'}`;
+    body=`<div class="card"><div class="sub">헬퍼는 로그인 화면에서 <b>직접 가입</b>해요. 이름·휴대폰·계좌·주민번호가 아래에 바로 보여요. <button class="sm ghost" data-act="copyhelper" style="padding:2px 8px">가입 링크 복사</button></div></div>
+      ${hcards||'<div class="card sub">아직 가입한 헬퍼가 없습니다.</div>'}
+      ${staff.length?`<h2 style="margin:14px 4px 6px">예전 직원 (PIN 로그인)</h2><div class="card scroll"><table><tr><th>이름</th><th>시급</th><th></th></tr>${rows}</table></div>`:''}`;
   }
   if(ui.tab==='settings'){
     const s=S.settings;
@@ -937,6 +934,7 @@ document.addEventListener('click',async e=>{
   if(act==='wlogin')login({name:$('#ln').value,pin:$('#lp').value});
   else if(act==='hlogin')login({helper:true,name:$('#hn').value,phone:normPhone($('#hph').value)});
   else if(act==='hsignup')hsignup();
+  else if(act==='copyhelper'){navigator.clipboard.writeText(location.origin+'/').then(()=>alert('앱 주소를 복사했어요. 헬퍼에게 보내 주세요.'),()=>alert('복사하지 못했어요.'))}
   else if(act==='hmode'){ui.hmode=id;ui.msg='';render()}
   else if(act==='cp'){navigator.clipboard.writeText(b.dataset.v||'').then(()=>alert('복사했어요.'),()=>alert('복사하지 못했어요.'))}
   else if(act==='alogin')login({admin:true,pin:$('#ap').value});
