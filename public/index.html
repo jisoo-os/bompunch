@@ -132,6 +132,8 @@ let ui={tab:'today',month:ymd(new Date()).slice(0,7),msg:'',err:false,busy:false
 if(new URLSearchParams(location.search).get('tab')==='apps')ui.tab='apps';   // 알림을 눌러 들어오면 지원자 화면
 
 async function api(method,url,body){
+  // 컴퓨터 속 파일을 그냥 연 미리보기에서는 서버에 연결할 수 없음 → 알아볼 수 있는 안내
+  if(!/^https?:$/.test(location.protocol))throw new Error('이 화면은 미리보기라 로그인할 수 없어요. 인터넷 주소 https://bompunch.onrender.com 으로 열어 주세요.');
   const r=await fetch(url,{method,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));
   if(r.status===401&&token&&url!=='/api/login'){logout();ui.msg='다시 로그인해 주세요.';ui.err=true;render()}
