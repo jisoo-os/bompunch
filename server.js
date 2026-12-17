@@ -206,7 +206,11 @@ function cleanPlan(input, old) {
         memo: String(it.memo || '').trim().slice(0, 120), done: prev.has(id) ? prev.get(id).done : null };
     }).filter(it => it.task || it.title),
   }));
-  return { note: String(input.note || '').trim().slice(0, 300), off: [...new Set(Array.isArray(input.off) ? input.off : [])].filter(w => db.workers.some(x => x.id === w)), slots };
+  // 근무 헬퍼: 고른 사람 목록. 전원을 고르면 null (나중에 직원을 추가해도 자동으로 포함)
+  const given = Array.isArray(input.helpers) ? input.helpers : (Array.isArray(input.off) && input.off.length ? db.workers.map(w => w.id).filter(id => !input.off.includes(id)) : null);
+  let helpers = given ? [...new Set(given)].filter(w => db.workers.some(x => x.id === w)) : null;
+  if (helpers && helpers.length === db.workers.length) helpers = null;
+  return { note: String(input.note || '').trim().slice(0, 300), helpers, slots };
 }
 // 화면에 보낼 모양: 담당자 이름, 내 일 여부를 붙임
 // 예상 분: 직접 적은 값이 우선, 없으면 수량(예: 52장)의 숫자 × 그 작업의 기준(수량 1당 분)
@@ -215,16 +219,22 @@ function autoMin(it) {
   return std > 0 && n > 0 ? Math.max(1, Math.round(n * std)) : null;
 }
 const effMin = it => it.min || autoMin(it) || 0;
+// 그날 근무하는 헬퍼: 고른 사람(helpers). 예전에 저장된 '쉬는 사람(off)'만 있으면 전체에서 뺀 사람. 둘 다 없으면 전원(null)
+function workingList(plan) {
+  if (Array.isArray(plan.helpers)) return plan.helpers;
+  if (Array.isArray(plan.off) && plan.off.length) return db.workers.map(w => w.id).filter(id => !plan.off.includes(id));
+  return null;
+}
 // 헬퍼별·차수별 가용 시간: 가용(기본은 차수 길이) − 실제 한 시간 − 아직 안 한 계획(예상 분) = 남음 (넘으면 마이너스)
 function planLoad(date, plan) {
-  const now = Date.now(), isToday = date === kstDate(now), recs = db.records.filter(r => r.date === date), off = new Set(plan.off || []);
+  const now = Date.now(), isToday = date === kstDate(now), recs = db.records.filter(r => r.date === date), wl = workingList(plan), working = wl ? new Set(wl) : null;
   const segEnd = (s, r) => s.end || (r.out || (isToday ? now : s.start));
   const mins = (s, r, a, b) => Math.max(0, Math.round((Math.min(segEnd(s, r), b) - Math.max(s.start, a)) / 60000)); // 차수 시간대와 겹치는 분
   return plan.slots.map(sl => {
     if (!sl.from || !sl.to) return { id: sl.id, len: 0, rows: [] };
     const a = Date.parse(`${date}T${sl.from}:00+09:00`), b = Date.parse(`${date}T${sl.to}:00+09:00`), len = Math.max(0, Math.round((b - a) / 60000));
     return { id: sl.id, len, rows: db.workers.map(w => {
-      const avail = off.has(w.id) ? 0 : (sl.avail && sl.avail[w.id] != null ? sl.avail[w.id] : len);
+      const avail = (working && !working.has(w.id)) ? 0 : (sl.avail && sl.avail[w.id] != null ? sl.avail[w.id] : len);
       const mine = recs.filter(r => r.wid === w.id);
       const actual = mine.reduce((t, r) => t + (r.segments || []).filter(s => s.task !== 'break').reduce((u, s) => u + mins(s, r, a, b), 0), 0);
       let planned = 0, pending = 0;
@@ -241,11 +251,11 @@ function planLoad(date, plan) {
   });
 }
 function planView(plan, auth, date) {
-  if (!plan) return { note: '', off: [], slots: [], load: [] };
+  if (!plan) return { note: '', helpers: null, slots: [], load: [] };
   const nm = id => { const w = db.workers.find(x => x.id === id); return w ? w.name : '?'; };
   const recs = date ? db.records.filter(r => r.date === date) : [], now = Date.now();
   const spentOf = id => recs.reduce((t, r) => t + (r.segments || []).filter(s => s.planId === id).reduce((u, s) => u + Math.max(0, Math.round(((s.end || r.out || now) - s.start) / 60000)), 0), 0);
-  return { note: plan.note, off: plan.off || [], load: date ? planLoad(date, plan) : [], slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, emin: effMin(it), auto: !it.min && !!autoMin(it), spent: spentOf(it.id), names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
+  return { note: plan.note, helpers: workingList(plan), load: date ? planLoad(date, plan) : [], slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, emin: effMin(it), auto: !it.min && !!autoMin(it), spent: spentOf(it.id), names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
 }
 // 계획 업무를 하던 작업을 마치면 그 업무를 완료로 표시
 function markPlanDone(planId, by) {

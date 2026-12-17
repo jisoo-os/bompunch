@@ -351,8 +351,8 @@ function planEditor(){
   const p=ui.plan,all=p.slots.flatMap(sl=>sl.items),wd='일월화수목금토'[new Date(ui.planDate+'T00:00:00').getDay()];
   const head=`<div class="card"><div class="row" style="align-items:center"><button class="sm ghost" data-act="pdate" data-id="-1" style="flex:0 0 44px">◀</button><input type="date" id="pdate" value="${ui.planDate}" style="margin:0"><button class="sm ghost" data-act="pdate" data-id="1" style="flex:0 0 44px">▶</button></div>
     <div class="sub" style="margin:8px 0">${ui.planDate.slice(5).replace('-','/')}(${wd}) · 업무 ${all.length}개 · 완료 ${all.filter(i=>i.done).length}개 <button class="sm ghost" data-act="pdate" data-id="0">오늘</button></div>
-    <div class="sub" style="margin:8px 0 2px">오늘 쉬는 사람 (가용 시간이 0이 돼요)</div>
-    <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="poff" value="${w.id}" ${(p.off||[]).includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
+    <div class="shh" style="margin:8px 0 2px"><span class="sub">오늘 근무하는 헬퍼 (고른 사람만 가용 시간이 생겨요)</span><span class="sub"><b>${S.workers.filter(w=>!p.helpers||p.helpers.includes(w.id)).length}</b>/${S.workers.length}명 <button class="sm ghost" data-act="phall" style="padding:2px 8px">전원</button></span></div>
+    <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="phelp" value="${w.id}" ${(!p.helpers||p.helpers.includes(w.id))?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
     ${loadTotals(p)}
     <textarea id="pnote" rows="2" maxlength="300" placeholder="그날 알아 둘 일 (반차, 늦는 입고 …) — 헬퍼 화면 맨 위에 보여요">${esc(p.note)}</textarea>
     <button class="sm" data-act="pnotesave">메모 저장</button>
@@ -387,8 +387,8 @@ async function openItemForm(slId,itemId){
       <input id="pfo" placeholder="기타 업무 이름 (위에서 '기타'를 고른 경우)" maxlength="30" value="${esc(it&&!names.includes(cur)?cur:'')}">
       <input id="pfi" placeholder="내용 (예: 롯데 출고, 코코칩 57L)" maxlength="80" value="${esc(it?it.title:'')}">
       <div class="row"><input id="pfq" placeholder="수량 (예: 52장)" maxlength="30" value="${esc(it?it.qty:'')}"><input id="pfm" type="number" inputmode="numeric" placeholder="예상 분 (비우면 자동)" value="${it&&it.min?it.min:''}"></div>
-      <div class="sub" style="margin:2px 0 4px">담당 (고르지 않으면 누구나)</div>
-      <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="pfw" value="${w.id}" ${it&&it.wids.includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
+      <div class="sub" style="margin:2px 0 4px">담당 (고르지 않으면 누구나) · 오늘 근무하는 헬퍼만 보여요</div>
+      <div class="pwk">${S.workers.filter(w=>!ui.plan.helpers||ui.plan.helpers.includes(w.id)||(it&&it.wids.includes(w.id))).map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="pfw" value="${w.id}" ${it&&it.wids.includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
       <div class="sub" style="margin:8px 0 4px">시작 버튼에 연결 (선택)</div>
       <input id="pfitem" list="pfitems" placeholder="선작업 품목 (이름을 치면 목록이 나와요)" value="${esc(itemName)}"><datalist id="pfitems">${items.slice(0,2000).map(x=>`<option value="${esc(x.name)}">`).join('')}</datalist>
       <select id="pfrun"><option value="">밀크런·그로스 건 연결 안 함</option>${runs.map(r=>`<option value="${r.id}" ${it&&it.runId===r.id?'selected':''}>${r.t} ${esc(r.center)} · ${runDate(r.date)} · ${esc(r.items.map(x=>x.name).join(', ').slice(0,30))}</option>`).join('')}</select>
@@ -951,6 +951,7 @@ document.addEventListener('click',async e=>{
   else if(act==='pidone'){const it=ui.plan.slots.flatMap(sl=>sl.items).find(i=>i.id===id);run(async()=>{await api('POST','/api/admin/plan/done',{date:ui.planDate,itemId:id,done:!it.done});await loadPlan()})}
   else if(act==='openr'){ui.openR=ui.openR===id?null:id;render()}
   else if(act==='savestd'){const std={};document.querySelectorAll('.wstd').forEach(x=>{if(x.value.trim()!=='')std[x.dataset.t]=x.value});run(()=>api('PUT','/api/admin/workstd',{std}),'작업 기준을 저장했습니다.')}
+  else if(act==='phall')run(()=>savePlan(p=>{p.helpers=null;delete p.off}))
   else if(act==='planview'){ui.planAll=id==='all';render()}
   else if(act==='plstart')startFromPlan(id);
   else if(act==='pldone')run(()=>api('POST','/api/plan/done',{itemId:id}));
@@ -1051,9 +1052,9 @@ document.addEventListener('input',e=>{ // 품목 검색: 입력할 때마다 목
   document.querySelectorAll('.itlist .it').forEach(el=>{el.hidden=!!q&&!el.dataset.s.includes(q)});
 });
 document.addEventListener('change',async e=>{
-  if(e.target.classList&&e.target.classList.contains('poff')){   // 오늘 쉬는 사람
-    const off=[...document.querySelectorAll('.poff:checked')].map(x=>x.value);
-    run(()=>savePlan(p=>{p.off=off}));return;
+  if(e.target.classList&&e.target.classList.contains('phelp')){   // 오늘 근무하는 헬퍼
+    const sel=[...document.querySelectorAll('.phelp:checked')].map(x=>x.value);
+    run(()=>savePlan(p=>{p.helpers=sel.length===S.workers.length?null:sel;delete p.off}));return;
   }
   if(e.target.dataset&&e.target.dataset.photoup){   // 사진을 고르면 바로 줄여서 올림
     const inp=e.target,files=[...inp.files];inp.value='';if(!files.length)return;
