@@ -77,6 +77,12 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .run.mr{border-left:5px solid #3b82f6}.run.gr{border-left:5px solid #a855f7}
 .runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
 .tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
+.wl{padding:8px 0;border-bottom:1px solid var(--bd);font-size:14px}
+.wl:last-child{border-bottom:0}
+.wlt{display:flex;justify-content:space-between;gap:8px}
+.wld{font-weight:700;color:var(--g);white-space:nowrap}
+.wl.ing .wld{color:var(--bl)}
+.wlw{margin-top:2px;line-height:1.5}
 .pi{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--bd);font-size:14px}
 .pi:last-child{border-bottom:0}
 .pi.done{opacity:.55}
@@ -404,6 +410,18 @@ function startFromPlan(itemId){
   if(t.kind==='sub')return openSubSheet(t);
   return startTask({taskId:t.id});
 }
+// 걸린 시간 (60분 미만은 분으로)
+const fmtDur=m=>m<1?'1분 미만':m<60?`${m}분`:(m%60?`${Math.floor(m/60)}시간 ${m%60}분`:`${Math.floor(m/60)}시간`);
+const segMins=(s,r)=>Math.max(0,Math.round(((s.end||(r&&r.out)||Date.now())-s.start)/60000));
+// 한 근무일의 작업 기록: 시작 ~ 끝, 걸린 시간, 무슨 작업
+function workLog(r){
+  const segs=(r.segments||[]).slice().sort((a,b)=>a.start-b.start);
+  if(!segs.length)return '<div class="sub" style="padding:6px 0">작업 기록이 없어요.</div>';
+  return segs.map(s=>{
+    const running=!s.end&&!r.out,m=segMins(s,r),end=s.end||r.out;
+    return `<div class="wl ${running?'ing':''}"><div class="wlt"><b>${hm(s.start)} ~ ${running?'지금':hm(end)}</b><span class="wld">${running?`${m}분째 진행 중`:fmtDur(m)}</span></div><div class="wlw">${s.task==='break'?'☕ 휴게':segDesc(s)}</div></div>`;
+  }).join('');
+}
 // 작업 구간의 품목 목록 (품목 1개 작업과 여러 개 작업을 같은 모양으로)
 const itemsOf=s=>(s&&(s.items||(s.item?[{...s.item,qty:s.qty}]:null)))||[];
 const itemLabel=list=>list.length?list[0].name+(list.length>1?` 외 ${list.length-1}개`:''):'';
@@ -436,7 +454,7 @@ function segDesc(s){
   if(s.resume)t+=` <span class="sub">(${esc(s.resume.name)} 중 잠시)</span>`;
   return t;
 }
-const taskRows=list=>list.map(([n,m])=>`<div class="stat"><span>${esc(n)}</span><b>${fmtMin(m)}</b></div>`).join('');
+const taskRows=(list,fmt=fmtMin)=>list.map(([n,m])=>`<div class="stat"><span>${esc(n)}</span><b>${fmt(m)}</b></div>`).join('');
 const curSeg=r=>r&&(r.segments||[]).find(s=>!s.end);
 
 function workerView(){
@@ -456,9 +474,12 @@ function workerView(){
   </div>`:'';
   const totals=taskTotals(S.records.filter(r=>r.date.startsWith(ui.month)));
   const mine=S.records.filter(r=>r.date.startsWith(ui.month)).sort((a,b)=>b.in-a.in);
-  let tm=0,tp=0;
-  const rows=mine.map(r=>{const c=calc(r,w.wage);if(c){tm+=c.net;tp+=c.pay}
-    return `<tr><td>${r.date.slice(5)}</td><td>${hm(r.in)}</td><td>${r.out?hm(r.out):'-'}</td><td>${c?fmtMin(c.net):'근무중'}</td><td>${c?won(c.pay):''}</td></tr>`}).join('');
+  let tm=0,detailR='';
+  const rows=mine.map(r=>{const c=calc(r,w.wage);if(c)tm+=c.net;
+    const on=ui.openR===r.id;
+    if(on)detailR=`<div class="mdetail"><div class="shh" style="margin:6px 0 2px"><b>${r.date.slice(5).replace('-','/')} 한 일</b><button class="sm ghost" data-act="openr" data-id="${r.id}">닫기</button></div>${workLog(r)}</div>`;
+    return `<tr class="mrow ${on?'on':''}" data-act="openr" data-id="${r.id}"><td>${on?'▾':'▸'} ${r.date.slice(5)}</td><td>${hm(r.in)}</td><td>${r.out?hm(r.out):'-'}</td><td>${c?fmtDur(c.net):'근무중'}</td></tr>`}).join('');
+  const today=S.records.filter(r=>r.date===ymd(new Date())).sort((a,b)=>a.in-b.in);
   return `<header><h1>🌸 봄펀치</h1><button class="ghost sm" data-act="logout">로그아웃</button></header>
   ${installCard()}
   <div class="card"><div class="sub" style="text-align:center">${esc(w.name)}님 · ${esc(S.settings.name)}</div>
@@ -469,13 +490,12 @@ function workerView(){
   </div>
   ${planCard()}
   ${taskPanel}
+  ${today.length?`<div class="card"><h2>🕒 오늘 한 일</h2>${today.map(r=>`<div class="sub" style="margin-top:6px">출근 ${hm(r.in)} → ${r.out?'퇴근 '+hm(r.out):'근무 중'}</div>${workLog(r)}`).join('')}</div>`:''}
   <div class="card"><div class="row"><h2 style="align-self:center">내 근무</h2><input type="month" id="mon" value="${ui.month}"></div>
-    <div class="stat"><span>총 근무시간(휴게 제외)</span><b>${fmtMin(tm)}</b></div>
-    <div class="stat"><span>예상 급여</span><b>${won(tp)}</b></div>
-    <div class="sub">시급 ${won(w.wage)} · 8시간 초과분 1.5배 · 주휴수당·세금 미포함</div>
+    <div class="stat"><span>총 근무시간(휴게 제외)</span><b>${fmtDur(tm)}</b></div>
   </div>
-  ${totals.length?`<div class="card"><h2>이번 달 작업별 시간</h2>${taskRows(totals)}</div>`:''}
-  <div class="card scroll"><table><tr><th>일</th><th>출근</th><th>퇴근</th><th>근무</th><th>급여</th></tr>${rows||'<tr><td colspan=5 class="sub">기록이 없습니다</td></tr>'}</table></div>`;
+  ${totals.length?`<div class="card"><h2>이번 달 작업별 시간</h2>${taskRows(totals,fmtDur)}</div>`:''}
+  <div class="card"><div class="scroll"><table><tr><th>일</th><th>출근</th><th>퇴근</th><th>근무</th></tr>${rows||'<tr><td colspan=4 class="sub">기록이 없습니다</td></tr>'}</table></div>${detailR}<div class="sub" style="margin-top:6px">날짜를 누르면 그날 작업별 시작·끝·걸린 시간이 나와요.</div></div>`;
 }
 function adminView(){
   const newApps=(S.applications||[]).filter(a=>a.status==='new').length;
@@ -889,6 +909,7 @@ document.addEventListener('click',async e=>{
   }
   else if(act==='pidel'){if(confirm('이 업무를 지울까요?'))run(()=>savePlan(p=>{p.slots.forEach(sl=>{sl.items=sl.items.filter(i=>i.id!==id)})}))}
   else if(act==='pidone'){const it=ui.plan.slots.flatMap(sl=>sl.items).find(i=>i.id===id);run(async()=>{await api('POST','/api/admin/plan/done',{date:ui.planDate,itemId:id,done:!it.done});await loadPlan()})}
+  else if(act==='openr'){ui.openR=ui.openR===id?null:id;render()}
   else if(act==='planview'){ui.planAll=id==='all';render()}
   else if(act==='plstart')startFromPlan(id);
   else if(act==='pldone')run(()=>api('POST','/api/plan/done',{itemId:id}));
