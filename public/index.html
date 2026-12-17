@@ -78,6 +78,7 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
 .tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
 .act{color:var(--g)}
+.payrow{border:1px solid var(--line,#444);border-radius:10px;padding:8px 10px;margin:6px 0;line-height:1.6}.payrow.paid{border-color:var(--g)}
 .sh .ct{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1 1 auto;min-height:0;overscroll-behavior:contain}
 .ct{font-size:14px;line-height:1.7}.ct h3{margin:14px 0 4px;font-size:15px}.ct table{width:100%;border-collapse:collapse;margin:8px 0}
 .ct td,.ct th{border:1px solid #d9d9d9;padding:6px 8px;vertical-align:middle;text-align:left;font-size:13px}.ct th{background:#f6f6f6;width:34%;font-weight:600}
@@ -380,13 +381,13 @@ async function savePlan(mut){   // 계획을 고쳐서 바로 저장 (완료 표
   const r=await api('PUT','/api/admin/plan',{date:ui.planDate,plan:p});ui.plan=r.plan;render();
 }
 const shiftDate=(d,n)=>{const x=new Date(d+'T00:00:00');x.setDate(x.getDate()+n);return ymd(x)};
+const mondayOf=d=>{const x=new Date(d+'T00:00:00');x.setDate(x.getDate()-(x.getDay()+6)%7);return ymd(x)};   // 그 주 월요일
 function planEditor(){
   if(!ui.plan){loadPlan().catch(e=>{ui.msg=e.message;ui.err=true;render()});return '<div class="card sub">계획을 불러오는 중…</div>'}
   const p=ui.plan,all=p.slots.flatMap(sl=>sl.items),wd='일월화수목금토'[new Date(ui.planDate+'T00:00:00').getDay()];
   const head=`<div class="card"><div class="row" style="align-items:center"><button class="sm ghost" data-act="pdate" data-id="-1" style="flex:0 0 44px">◀</button><input type="date" id="pdate" value="${ui.planDate}" style="margin:0"><button class="sm ghost" data-act="pdate" data-id="1" style="flex:0 0 44px">▶</button></div>
     <div class="sub" style="margin:8px 0">${ui.planDate.slice(5).replace('-','/')}(${wd}) · 업무 ${all.length}개 · 완료 ${all.filter(i=>i.done).length}개 <button class="sm ghost" data-act="pdate" data-id="0">오늘</button></div>
-    <div class="shh" style="margin:8px 0 2px"><span class="sub">오늘 근무하는 헬퍼 (고른 사람만 가용 시간이 생겨요)</span><span class="sub"><b>${S.workers.filter(w=>!p.helpers||p.helpers.includes(w.id)).length}</b>/${S.workers.length}명 <button class="sm ghost" data-act="phall" style="padding:2px 8px">전원</button></span></div>
-    <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="phelp" value="${w.id}" ${(!p.helpers||p.helpers.includes(w.id))?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
+    <div class="row" style="align-items:center;margin:8px 0"><span style="flex:1"><b>오늘 헬퍼</b> <span class="sub">몇 명이에요? (비우면 등록된 ${S.workers.length}명 전원)</span></span><input id="pcount" type="number" inputmode="numeric" min="0" max="99" placeholder="${S.workers.length}" value="${p.count==null?'':p.count}" style="flex:0 0 76px;margin:0;text-align:center"><span style="flex:0 0 auto">명</span></div>
     ${loadTotals(p)}
     <textarea id="pnote" rows="2" maxlength="300" placeholder="그날 알아 둘 일 (반차, 늦는 입고 …) — 헬퍼 화면 맨 위에 보여요">${esc(p.note)}</textarea>
     <button class="sm" data-act="pnotesave">메모 저장</button>
@@ -421,8 +422,8 @@ async function openItemForm(slId,itemId){
       <input id="pfo" placeholder="기타 업무 이름 (위에서 '기타'를 고른 경우)" maxlength="30" value="${esc(it&&!names.includes(cur)?cur:'')}">
       <input id="pfi" placeholder="내용 (예: 롯데 출고, 코코칩 57L)" maxlength="80" value="${esc(it?it.title:'')}">
       <div class="row"><input id="pfq" placeholder="수량 (예: 52장)" maxlength="30" value="${esc(it?it.qty:'')}"><input id="pfm" type="number" inputmode="numeric" placeholder="예상 분 (비우면 자동)" value="${it&&it.min?it.min:''}"></div>
-      <div class="sub" style="margin:2px 0 4px">담당 (고르지 않으면 누구나) · 오늘 근무하는 헬퍼만 보여요</div>
-      <div class="pwk">${S.workers.filter(w=>!ui.plan.helpers||ui.plan.helpers.includes(w.id)||(it&&it.wids.includes(w.id))).map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="pfw" value="${w.id}" ${it&&it.wids.includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
+      <div class="sub" style="margin:2px 0 4px">담당 (고르지 않으면 누구나)</div>
+      <div class="pwk">${S.workers.map(w=>`<label class="agree" style="margin:0"><input type="checkbox" class="pfw" value="${w.id}" ${it&&it.wids.includes(w.id)?'checked':''}><span>${esc(w.name)}</span></label>`).join('')||'<span class="sub">직원을 먼저 등록하세요</span>'}</div>
       <div class="sub" style="margin:8px 0 4px">시작 버튼에 연결 (선택)</div>
       <input id="pfitem" list="pfitems" placeholder="선작업 품목 (이름을 치면 목록이 나와요)" value="${esc(itemName)}"><datalist id="pfitems">${items.slice(0,2000).map(x=>`<option value="${esc(x.name)}">`).join('')}</datalist>
       <select id="pfrun"><option value="">밀크런·그로스 건 연결 안 함</option>${runs.map(r=>`<option value="${r.id}" ${it&&it.runId===r.id?'selected':''}>${r.t} ${esc(r.center)} · ${runDate(r.date)} · ${esc(r.items.map(x=>x.name).join(', ').slice(0,30))}</option>`).join('')}</select>
@@ -714,7 +715,21 @@ function adminView(){
   if(ui.tab==='workers'){
     const helpers=S.workers.filter(w=>w.kind==='helper'),staff=S.workers.filter(w=>w.kind!=='helper');
     const fp=p=>p.length===11?`${p.slice(0,3)}-${p.slice(3,7)}-${p.slice(7)}`:`${p.slice(0,3)}-${p.slice(3,6)}-${p.slice(6)}`;
-    const hcards=helpers.map(w=>`<div class="card"><div class="shh"><b>${esc(w.name)}</b><span class="sub">시급 ${won(w.wage)} · 가입 ${new Date(w.at).toLocaleDateString('ko-KR',{month:'numeric',day:'numeric'})}</span></div>
+    // 그 주(월~일) 근무일·시간·급여와 결제완료 체크
+    const wk=ui.payWeek||mondayOf(ymd(new Date())),wkEnd=shiftDate(wk,6),pays=S.payments||{};
+    const weekOf=w=>{
+      const rs=S.records.filter(r=>r.wid===w.id&&r.out&&r.date>=wk&&r.date<=wkEnd);let min=0,pay=0;
+      rs.forEach(r=>{const c=calc(r,w.wage);if(c){min+=c.net;pay+=c.pay}});
+      return {days:new Set(rs.map(r=>r.date)).size,min,pay:Math.round(pay),paid:pays[w.id+'|'+wk]||null};
+    };
+    const wsum=helpers.map(weekOf),sumAll=wsum.reduce((a,x)=>a+(x.paid?x.paid.amount:x.pay),0),sumPaid=wsum.reduce((a,x)=>a+(x.paid?x.paid.amount:0),0);
+    const wkBar=`<div class="card"><div class="row" style="align-items:center"><button class="sm ghost" data-act="paywk" data-id="-1" style="flex:0 0 44px">◀</button><div style="flex:1;text-align:center"><b>${wk.slice(5).replace('-','/')} ~ ${wkEnd.slice(5).replace('-','/')}</b> <span class="sub">${wk===mondayOf(ymd(new Date()))?'이번 주':''}</span></div><button class="sm ghost" data-act="paywk" data-id="1" style="flex:0 0 44px">▶</button></div>
+      <div class="sub" style="margin-top:6px;text-align:center">급여 합계 <b>${won(sumAll)}</b> · 결제완료 <b>${won(sumPaid)}</b> · 남은 금액 <b class="${sumAll-sumPaid>0?'neg':''}">${won(sumAll-sumPaid)}</b><br>퇴근까지 끝난 날만 계산해요. 송금은 직접 하고, 끝나면 체크 버튼으로 표시하세요.</div>
+      <button class="ghost sm" data-act="paywk" data-id="0" style="margin-top:6px">이번 주로</button></div>`;
+    const payRow=w=>{const x=weekOf(w),amt=x.paid?x.paid.amount:x.pay;
+      return `<div class="payrow ${x.paid?'paid':''}"><div>📅 <b>${x.days}일</b> 근무 · ${fmtMin(x.min)} · 시급 ${won(w.wage)}<br>💰 급여 <b>${won(amt)}</b>${x.paid?` <span class="sub">(결제 ${new Date(x.paid.at).toLocaleDateString('ko-KR',{month:'numeric',day:'numeric'})})</span>`:''}</div>
+      <div class="row" style="margin-top:6px"><button class="sm ghost" data-act="cp" data-v="${amt}">금액 복사</button><button class="sm ${x.paid?'':'ghost'}" data-act="paytoggle" data-id="${w.id}" data-wk="${wk}" data-amt="${x.pay}" data-paid="${x.paid?1:0}">${x.paid?'✅ 결제완료':'☐ 결제완료 체크'}</button></div></div>`};
+    const hcards=helpers.map(w=>`<div class="card"><div class="shh"><b>${esc(w.name)}</b><span class="sub">시급 ${won(w.wage)} · 가입 ${new Date(w.at).toLocaleDateString('ko-KR',{month:'numeric',day:'numeric'})}</span></div>${payRow(w)}
       <div style="margin:6px 0">📞 <a href="tel:${w.phone}">${fp(w.phone)}</a> · <a href="sms:${w.phone}">문자</a></div>
       <div style="margin-bottom:4px">🏦 ${esc(w.bank)} ${esc(w.acct)} <button class="sm ghost" data-act="cp" data-v="${esc(w.acct)}" style="padding:2px 8px">복사</button></div>
       <div style="margin-bottom:6px">🪪 ${esc(fmtRrn(w.rrn))||'<span class="sub">(확인 불가)</span>'}</div>
@@ -723,6 +738,7 @@ function adminView(){
     const rows=staff.map(w=>`<tr><td>${esc(w.name)}</td><td>${won(w.wage)}</td>
       <td><button class="sm ghost" data-act="wage" data-id="${w.id}">시급</button> <button class="sm ghost" data-act="resetpin" data-id="${w.id}">PIN 재설정</button> <button class="sm danger" data-act="delw" data-id="${w.id}">삭제</button></td></tr>`).join('');
     body=`<div class="card"><div class="sub">헬퍼는 로그인 화면에서 <b>직접 가입</b>해요. 이름·휴대폰·계좌·주민번호가 아래에 바로 보여요. <button class="sm ghost" data-act="copyhelper" style="padding:2px 8px">가입 링크 복사</button></div></div>
+      ${helpers.length?wkBar:''}
       ${hcards||'<div class="card sub">아직 가입한 헬퍼가 없습니다.</div>'}
       ${staff.length?`<h2 style="margin:14px 4px 6px">예전 직원 (PIN 로그인)</h2><div class="card scroll"><table><tr><th>이름</th><th>시급</th><th></th></tr>${rows}</table></div>`:''}`;
   }
@@ -1096,7 +1112,13 @@ document.addEventListener('click',async e=>{
   else if(act==='pidone'){const it=ui.plan.slots.flatMap(sl=>sl.items).find(i=>i.id===id);run(async()=>{await api('POST','/api/admin/plan/done',{date:ui.planDate,itemId:id,done:!it.done});await loadPlan()})}
   else if(act==='openr'){ui.openR=ui.openR===id?null:id;render()}
   else if(act==='savestd'){const std={};document.querySelectorAll('.wstd').forEach(x=>{if(x.value.trim()!=='')std[x.dataset.t]=x.value});run(()=>api('PUT','/api/admin/workstd',{std}),'작업 기준을 저장했습니다.')}
-  else if(act==='phall')run(()=>savePlan(p=>{p.helpers=null;delete p.off}))
+  else if(act==='paywk'){const cur=ui.payWeek||mondayOf(ymd(new Date()));ui.payWeek=id==='0'?mondayOf(ymd(new Date())):shiftDate(cur,7*Number(id));render()}
+  else if(act==='paytoggle'){
+    const paid=b.dataset.paid==='1',amt=Number(b.dataset.amt);
+    if(!paid&&!(amt>0))return alert('이 주에는 퇴근까지 끝난 근무 기록이 없어요.');
+    if(paid&&!confirm('결제완료 표시를 취소할까요?'))return;
+    run(()=>api('POST','/api/admin/pay',{wid:id,week:b.dataset.wk,paid:!paid,amount:amt}));
+  }
   else if(act==='planview'){ui.planAll=id==='all';render()}
   else if(act==='plstart')startFromPlan(id);
   else if(act==='pldone')run(()=>api('POST','/api/plan/done',{itemId:id}));
@@ -1197,9 +1219,9 @@ document.addEventListener('input',e=>{ // 품목 검색: 입력할 때마다 목
   document.querySelectorAll('.itlist .it').forEach(el=>{el.hidden=!!q&&!el.dataset.s.includes(q)});
 });
 document.addEventListener('change',async e=>{
-  if(e.target.classList&&e.target.classList.contains('phelp')){   // 오늘 근무하는 헬퍼
-    const sel=[...document.querySelectorAll('.phelp:checked')].map(x=>x.value);
-    run(()=>savePlan(p=>{p.helpers=sel.length===S.workers.length?null:sel;delete p.off}));return;
+  if(e.target.id==='pcount'){   // 오늘 헬퍼 인원수 (비우면 전원)
+    const v=e.target.value.trim();
+    run(()=>savePlan(p=>{p.count=v===''?null:Math.max(0,Math.min(99,Math.round(Number(v))));delete p.helpers;delete p.off}));return;
   }
   if(e.target.dataset&&e.target.dataset.photoup){   // 사진을 고르면 바로 줄여서 올림
     const inp=e.target,files=[...inp.files];inp.value='';if(!files.length)return;

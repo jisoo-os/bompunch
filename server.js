@@ -72,6 +72,7 @@ async function loadDb() {
   if (!db.milkruns) { db.milkruns = []; changed = true; }
   if (!db.plans) { db.plans = {}; changed = true; } // 날짜별 계획
   if (!db.contracts) { db.contracts = []; changed = true; } // 헬퍼가 서명한 계약서
+  if (!db.payments) { db.payments = {}; changed = true; } // 헬퍼 주별 결제완료 체크 { '헬퍼id|월요일날짜': {at, amount} }
   if (!db.settings.workStd) { db.settings.workStd = { '롯데출고': 0.8, '대신출고': 9.5 }; changed = true; } // 수량 1당 걸리는 분 (OPS 계획 화면의 예상 시간에서 맞춤)
   if (!(db.settings.taskVer >= 3)) { // 헬퍼에게 필요 없는 작업 버튼 제거 (한 번만). 지난 기록은 작업 이름이 남아 그대로 보임
     const drop = new Set(REMOVED_TASKS);
@@ -241,11 +242,9 @@ function cleanPlan(input, old) {
         memo: String(it.memo || '').trim().slice(0, 120), done: prev.has(id) ? prev.get(id).done : null };
     }).filter(it => it.task || it.title),
   }));
-  // 근무 헬퍼: 고른 사람 목록. 전원을 고르면 null (나중에 직원을 추가해도 자동으로 포함)
-  const given = Array.isArray(input.helpers) ? input.helpers : (Array.isArray(input.off) && input.off.length ? db.workers.map(w => w.id).filter(id => !input.off.includes(id)) : null);
-  let helpers = given ? [...new Set(given)].filter(w => db.workers.some(x => x.id === w)) : null;
-  if (helpers && helpers.length === db.workers.length) helpers = null;
-  return { note: String(input.note || '').trim().slice(0, 300), helpers, slots };
+  // 오늘 헬퍼 인원수 (비우면 null = 등록된 헬퍼 전원으로 계산)
+  const cn = input.count === '' || input.count == null ? NaN : Math.round(Number(input.count)), count = cn >= 0 && cn <= 99 ? cn : null;
+  return { note: String(input.note || '').trim().slice(0, 300), count, slots };
 }
 // 화면에 보낼 모양: 담당자 이름, 내 일 여부를 붙임
 // 예상 분: 직접 적은 값이 우선, 없으면 수량(예: 52장)의 숫자 × 그 작업의 기준(수량 1당 분)
@@ -254,43 +253,45 @@ function autoMin(it) {
   return std > 0 && n > 0 ? Math.max(1, Math.round(n * std)) : null;
 }
 const effMin = it => it.min || autoMin(it) || 0;
-// 그날 근무하는 헬퍼: 고른 사람(helpers). 예전에 저장된 '쉬는 사람(off)'만 있으면 전체에서 뺀 사람. 둘 다 없으면 전원(null)
-function workingList(plan) {
-  if (Array.isArray(plan.helpers)) return plan.helpers;
-  if (Array.isArray(plan.off) && plan.off.length) return db.workers.map(w => w.id).filter(id => !plan.off.includes(id));
-  return null;
-}
 // 헬퍼별·차수별 가용 시간: 가용(기본은 차수 길이) − 실제 한 시간 − 아직 안 한 계획(예상 분) = 남음 (넘으면 마이너스)
 function planLoad(date, plan) {
-  const now = Date.now(), isToday = date === kstDate(now), recs = db.records.filter(r => r.date === date), wl = workingList(plan), working = wl ? new Set(wl) : null;
+  const now = Date.now(), isToday = date === kstDate(now), recs = db.records.filter(r => r.date === date), N = Number.isInteger(plan.count) ? plan.count : null;
   const segEnd = (s, r) => s.end || (r.out || (isToday ? now : s.start));
   const mins = (s, r, a, b) => Math.max(0, Math.round((Math.min(segEnd(s, r), b) - Math.max(s.start, a)) / 60000)); // 차수 시간대와 겹치는 분
+  const spentBy = (it, list) => list.reduce((t, r) => t + (r.segments || []).filter(s => s.planId === it.id).reduce((u, s) => u + Math.max(0, Math.round((segEnd(s, r) - s.start) / 60000)), 0), 0); // 이미 시작해서 쓴 시간
   return plan.slots.map(sl => {
     if (!sl.from || !sl.to) return { id: sl.id, len: 0, rows: [] };
     const a = Date.parse(`${date}T${sl.from}:00+09:00`), b = Date.parse(`${date}T${sl.to}:00+09:00`), len = Math.max(0, Math.round((b - a) / 60000));
-    return { id: sl.id, len, rows: db.workers.map(w => {
-      const avail = (working && !working.has(w.id)) ? 0 : (sl.avail && sl.avail[w.id] != null ? sl.avail[w.id] : len);
+    const all = db.workers.map(w => {
+      const avail = sl.avail && sl.avail[w.id] != null ? sl.avail[w.id] : len;
       const mine = recs.filter(r => r.wid === w.id);
       const actual = mine.reduce((t, r) => t + (r.segments || []).filter(s => s.task !== 'break').reduce((u, s) => u + mins(s, r, a, b), 0), 0);
       let planned = 0, pending = 0;
       sl.items.forEach(it => {
         if (!it.wids.includes(w.id)) return;
-        const m = effMin(it);
-        const spent = mine.reduce((t, r) => t + (r.segments || []).filter(s => s.planId === it.id).reduce((u, s) => u + Math.max(0, Math.round((segEnd(s, r) - s.start) / 60000)), 0), 0); // 이미 시작해서 쓴 시간
+        const m = effMin(it), spent = spentBy(it, mine);
         planned += (it.done && spent > 0) ? spent : m; // 끝난 업무는 실제 걸린 시간으로 반영
         if (it.done) return;
         pending += Math.max(0, m - spent);
       });
       return { wid: w.id, name: w.name, avail, planned, actual, pending, left: avail - actual - pending };
-    }) };
+    });
+    if (N == null) return { id: sl.id, len, rows: all }; // 인원수를 안 적었으면 등록된 헬퍼 전원
+    // 인원수를 적었으면: 일이 배정됐거나 일한 사람 + '그 외 헬퍼(인원수 − 그 사람들)' 한 줄
+    const used = all.filter(r => r.planned > 0 || r.actual > 0 || (sl.avail && sl.avail[r.wid] != null));
+    const extra = Math.max(0, N - used.length);
+    const pool = sl.items.filter(it => !it.wids.length && !it.done).reduce((t, it) => t + Math.max(0, effMin(it) - spentBy(it, recs)), 0); // 담당을 안 정한 업무
+    const rows = used.slice();
+    if (extra > 0 || pool > 0) rows.push({ wid: '', name: extra > 0 ? `그 외 헬퍼 ${extra}명` : '담당 없는 업무', avail: extra * len, planned: pool, actual: 0, pending: pool, left: extra * len - pool });
+    return { id: sl.id, len, rows };
   });
 }
 function planView(plan, auth, date) {
-  if (!plan) return { note: '', helpers: null, slots: [], load: [] };
+  if (!plan) return { note: '', count: null, slots: [], load: [] };
   const nm = id => { const w = db.workers.find(x => x.id === id); return w ? w.name : '?'; };
   const recs = date ? db.records.filter(r => r.date === date) : [], now = Date.now();
   const spentOf = id => recs.reduce((t, r) => t + (r.segments || []).filter(s => s.planId === id).reduce((u, s) => u + Math.max(0, Math.round(((s.end || r.out || now) - s.start) / 60000)), 0), 0);
-  return { note: plan.note, helpers: workingList(plan), load: date ? planLoad(date, plan) : [], slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, emin: effMin(it), auto: !it.min && !!autoMin(it), spent: spentOf(it.id), names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
+  return { note: plan.note, count: Number.isInteger(plan.count) ? plan.count : null, load: date ? planLoad(date, plan) : [], slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, emin: effMin(it), auto: !it.min && !!autoMin(it), spent: spentOf(it.id), names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
 }
 // 계획 업무를 하던 작업을 마치면 그 업무를 완료로 표시
 function markPlanDone(planId, by) {
@@ -321,7 +322,7 @@ const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) th
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, payments: db.payments, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
   return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: { ...pubWorker(me), needContract: me.kind === 'helper' && !contractOf(me.id) }, plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
 }
@@ -574,7 +575,7 @@ async function api(req, url, body, ip, raw) {
   }
   if ((mm = /^(PATCH|DELETE) \/api\/admin\/workers\/(\w+)$/.exec(route))) {
     const w = db.workers.find(x => x.id === mm[2]); if (!w) throw E(404, '직원을 찾을 수 없습니다.');
-    if (mm[1] === 'DELETE') { const gone = db.records.filter(r => r.wid === w.id); db.workers = db.workers.filter(x => x !== w); db.records = db.records.filter(r => r.wid !== w.id); db.contracts = db.contracts.filter(c => c.wid !== w.id); await delPhotos(photoIdsOf(gone)); }
+    if (mm[1] === 'DELETE') { const gone = db.records.filter(r => r.wid === w.id); db.workers = db.workers.filter(x => x !== w); db.records = db.records.filter(r => r.wid !== w.id); db.contracts = db.contracts.filter(c => c.wid !== w.id); for (const k of Object.keys(db.payments)) if (k.startsWith(w.id + '|')) delete db.payments[k]; await delPhotos(photoIdsOf(gone)); }
     else {
       if (body.pin != null) { if (!validPin(body.pin)) throw E(400, 'PIN은 숫자 4~8자리입니다.'); w.pin = hashPin(body.pin); }
       if (body.wage != null) { const x = parseInt(body.wage, 10); if (!(x > 0)) throw E(400, '시급을 확인하세요.'); w.wage = x; }
@@ -620,6 +621,14 @@ async function api(req, url, body, ip, raw) {
     const it = ((db.plans[String(body.date || '')] || { slots: [] }).slots).flatMap(sl => sl.items).find(x => x.id === body.itemId);
     if (!it) throw E(404, '업무를 찾을 수 없습니다.');
     it.done = body.done ? (it.done || { at: Date.now(), by: 'admin' }) : null; await save(); return {};
+  }
+  if (route === 'POST /api/admin/pay') { // 헬퍼 주별 결제완료 체크 (실제 송금은 관리자가 직접 하고 여기서는 표시만)
+    const w = db.workers.find(x => x.id === body.wid); if (!w) throw E(404, '헬퍼를 찾을 수 없습니다.');
+    const week = String(body.week || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(week) || Number.isNaN(Date.parse(week))) throw E(400, '주를 확인해 주세요.');
+    const key = w.id + '|' + week;
+    if (body.paid) { const amount = Math.round(Number(body.amount)); if (!(amount >= 0 && amount <= 1e9)) throw E(400, '금액을 확인해 주세요.'); db.payments[key] = { at: Date.now(), amount }; }
+    else delete db.payments[key];
+    await save(); return { payments: db.payments };
   }
   if (route === 'POST /api/admin/signature') { // 관리자(감독자) 서명 등록: 이후 헬퍼가 서명할 때 자동으로 같이 찍힘
     if (body.clear) { delete db.settings.adminSig; await save(); return { ok: true }; }
