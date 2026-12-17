@@ -9,6 +9,7 @@ const PHOTO_DIR = path.join(path.dirname(DATA_FILE), 'photos'); // DB 없이(로
 const PHOTO_KEEP_DAYS = 90; // 작업 사진 보관 기간 (무료 DB 용량 때문에)
 const PHOTO_MAX = 4.5e6, PHOTOS_PER_TASK = 10;
 const TOKEN_TTL = 14 * 24 * 3600 * 1000;
+const HELPER_TTL = 90 * 24 * 3600 * 1000; // 헬퍼는 비밀번호가 없어서 한 번 로그인하면 오래 유지
 
 const webpush = require('web-push');
 
@@ -28,6 +29,10 @@ const checkPin = (pin, h) => {
   const a = crypto.scryptSync(String(pin), s, 32), b = Buffer.from(x, 'hex');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
+// 주민등록번호·계좌번호는 DB에 암호문으로만 저장 (SECRET 환경변수에서 키를 만듦. SECRET을 바꾸면 복호화할 수 없음)
+const PII_KEY = crypto.createHash('sha256').update('pii:' + SECRET).digest();
+const encPII = t => { const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', PII_KEY, iv); const e = Buffer.concat([c.update(String(t), 'utf8'), c.final()]); return [iv, c.getAuthTag(), e].map(b => b.toString('base64')).join('.'); };
+const decPII = v => { try { const [iv, tag, e] = String(v || '').split('.').map(x => Buffer.from(x, 'base64')); const d = crypto.createDecipheriv('aes-256-gcm', PII_KEY, iv); d.setAuthTag(tag); return Buffer.concat([d.update(e), d.final()]).toString('utf8'); } catch { return ''; } };
 const b64 = b => Buffer.from(b).toString('base64url');
 const sign = p => { const body = b64(JSON.stringify(p)); return `${body}.${crypto.createHmac('sha256', SECRET).update(body).digest('base64url')}`; };
 function verify(t) {
@@ -135,6 +140,14 @@ const fails = new Map();
 function throttle(ip) { const f = fails.get(ip); if (f && f.n >= 10 && Date.now() - f.t < 15 * 60e3) throw E(429, '시도가 너무 많습니다. 15분 뒤 다시 해주세요.'); }
 function fail(ip) { const f = fails.get(ip); if (!f || Date.now() - f.t > 15 * 60e3) fails.set(ip, { n: 1, t: Date.now() }); else f.n++; }
 const pubWorker = w => ({ id: w.id, name: w.name, wage: w.wage });
+// 관리자에게만 보이는 정보: 헬퍼가 직접 가입하며 적은 연락처·계좌·주민번호
+const adminWorker = w => w.kind === 'helper' ? { ...pubWorker(w), kind: 'helper', phone: w.phone, bank: w.bank, acct: decPII(w.acct), rrn: decPII(w.rrn), at: w.at } : pubWorker(w);
+const BANKS = ['국민', '신한', '우리', '하나', '농협', '기업', '카카오뱅크', '토스뱅크', '케이뱅크', '새마을금고', '우체국', 'SC제일', '신협', '수협', '부산', '대구', '광주', '경남', '전북', '제주', '기타'];
+function rrnOk(d) { // 13자리, 생년월일 모양, 성별 자리(1~8) 확인
+  if (!/^\d{13}$/.test(d)) return false;
+  const mo = +d.slice(2, 4), da = +d.slice(4, 6), g = +d[6];
+  return mo >= 1 && mo <= 12 && da >= 1 && da <= 31 && g >= 1 && g <= 8;
+}
 const validPin = p => /^\d{4,8}$/.test(String(p));
 const DEFAULT_TASKS = ['롯데출고', '대신출고', '선작업', '밀크런', '그로스', '용차 준비', '현장정비'];
 // 밀크런과 그로스는 목록·버튼·기록을 따로 둠
@@ -286,7 +299,7 @@ const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) th
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, workStd: s.workStd || {}, applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(pubWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, workStd: s.workStd || {}, applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
   return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null }, tasks: s.tasks, me: pubWorker(me), plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
 }
@@ -298,9 +311,28 @@ async function api(req, url, body, ip, raw) {
     throttle(ip);
     let ok = null;
     if (body.admin) { if (checkPin(body.pin, db.settings.adminPin)) ok = { role: 'admin' }; }
-    else { const w = db.workers.find(x => x.name === String(body.name || '').trim()); if (w && checkPin(body.pin, w.pin)) ok = { role: 'worker', wid: w.id }; }
+    else if (body.helper) { const ph = normPhone(body.phone), w = db.workers.find(x => x.kind === 'helper' && x.name === String(body.name || '').trim() && x.phone === ph); if (w) ok = { role: 'worker', wid: w.id, ttl: HELPER_TTL }; if (!ok) { fail(ip); throw E(401, '이름 또는 휴대폰 번호가 맞지 않아요. 처음이면 "처음이에요"를 눌러 가입해 주세요.'); } }
+    else { const w = db.workers.find(x => x.name === String(body.name || '').trim() && x.kind !== 'helper'); if (w && checkPin(body.pin, w.pin)) ok = { role: 'worker', wid: w.id }; }
     if (!ok) { fail(ip); throw E(401, '이름 또는 PIN이 올바르지 않습니다.'); }
-    return { token: sign({ ...ok, exp: Date.now() + TOKEN_TTL }) };
+    const { ttl, ...claims } = ok; return { token: sign({ ...claims, exp: Date.now() + (ttl || TOKEN_TTL) }) };
+  }
+  if (route === 'POST /api/helper/signup') { // 헬퍼 첫 가입: 이름·휴대폰·은행·계좌·주민번호. 비밀번호 없음
+    applyLimit(ip);
+    if (body.hp) return { ok: true };
+    const name = String(body.name || '').trim(), phone = normPhone(body.phone), bank = String(body.bank || '').trim();
+    const acct = String(body.acct || '').replace(/\D/g, ''), rrn = String(body.rrn || '').normalize('NFKC').replace(/\D/g, '');
+    if (!name || name.length > 20) throw E(400, '이름을 20자 이내로 입력해 주세요.');
+    if (!/^01[016789]\d{7,8}$/.test(phone)) throw E(400, phoneError(phone));
+    if (!BANKS.includes(bank)) throw E(400, '은행을 골라 주세요.');
+    if (acct.length < 8 || acct.length > 20) throw E(400, `계좌번호를 확인해 주세요. (숫자 ${acct.length}자리)`);
+    if (!rrnOk(rrn)) throw E(400, '주민등록번호 13자리를 확인해 주세요. (예: 000000-0000000)');
+    if (body.agree !== true) throw E(400, '개인정보 수집·이용에 동의해 주세요.');
+    if (db.workers.some(w => w.kind === 'helper' && w.phone === phone)) throw E(409, '이미 가입된 번호예요. "로그인"으로 들어와 주세요.');
+    if (db.workers.some(w => w.name === name)) throw E(409, '같은 이름이 이미 있어요. 이름 뒤에 구분을 붙여 주세요. (예: 김철수2)');
+    const w = { id: 'w' + crypto.randomBytes(6).toString('hex'), name, wage: db.settings.minWage, pin: null, kind: 'helper', phone, bank, acct: encPII(acct), rrn: encPII(rrn), at: Date.now() };
+    db.workers.push(w); await save();
+    sendPush({ title: '🙌 새 헬퍼 가입', body: `${name}님이 가입했어요`, tab: 'workers' }).catch(() => {});
+    return { token: sign({ role: 'worker', wid: w.id, exp: Date.now() + HELPER_TTL }) };
   }
   if (route === 'GET /api/recruit') { const r = db.settings.recruit; return { open: !!r.open, title: r.title, desc: r.desc }; } // 로그인 없이 볼 수 있는 모집 공고
   if (route === 'POST /api/apply') { // 로그인 없이 지원

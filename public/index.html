@@ -227,8 +227,30 @@ function loadApp(){   // 서버가 응답하지 않아도 로그인은 유지 (�
   ui.loadErr=false;
   refresh().catch(()=>{if(token){ui.loadErr=true;render()}});
 }
+const BANKS=['국민','신한','우리','하나','농협','기업','카카오뱅크','토스뱅크','케이뱅크','새마을금고','우체국','SC제일','신협','수협','부산','대구','광주','경남','전북','제주','기타'];
+const fmtRrn=d=>String(d||'').length===13?d.slice(0,6)+'-'+d.slice(6):String(d||'');
+function helperCard(){
+  if(ui.hmode==='signup')return `<div class="card"><h2>🙌 헬퍼 처음이에요</h2>
+    <div class="sub" style="margin-bottom:8px">비밀번호 없이 아래 정보만 적으면 바로 시작해요. 다음부터는 <b>이름 + 휴대폰 번호</b>로 들어와요.</div>
+    <input id="hsn" placeholder="이름" maxlength="20" autocomplete="name">
+    <input id="hsp" type="tel" inputmode="tel" placeholder="휴대폰 번호 (010-0000-0000)" autocomplete="tel">
+    <select id="hsb"><option value="">은행 선택</option>${BANKS.map(b=>`<option>${b}</option>`).join('')}</select>
+    <input id="hsa" inputmode="numeric" placeholder="계좌번호 (숫자만)" autocomplete="off">
+    <input id="hsr" type="password" inputmode="numeric" maxlength="14" placeholder="주민등록번호 13자리" autocomplete="off">
+    <input id="hsh" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px">
+    <label class="agree"><input type="checkbox" id="hsg"><span><b>[필수]</b> 개인정보 수집·이용에 동의합니다</span></label>
+    <div class="sub" style="margin-bottom:10px">· 수집 항목: 이름, 휴대폰 번호, 은행·계좌번호, 주민등록번호<br>· 이용 목적: 출퇴근·근무 기록 관리와 급여 지급, 세금 신고<br>· 보관: 암호화해서 저장하고 관리자만 볼 수 있으며, 근무 관계가 끝나면 삭제를 요청할 수 있습니다.<br>· 동의하지 않으면 가입할 수 없습니다.</div>
+    <button style="width:100%" data-act="hsignup">가입하고 시작하기</button>
+    <button class="ghost" style="width:100%;margin-top:8px" data-act="hmode" data-id="login">← 이미 가입했어요</button></div>`;
+  return `<div class="card"><h2>🙌 헬퍼 로그인</h2>
+    <input id="hn" placeholder="이름" autocomplete="name">
+    <input id="hph" type="tel" inputmode="tel" placeholder="휴대폰 번호 (010-0000-0000)" autocomplete="tel">
+    <button style="width:100%" data-act="hlogin">로그인</button>
+    <button class="ghost" style="width:100%;margin-top:8px" data-act="hmode" data-id="signup">처음이에요 (가입)</button></div>`;
+}
 function loginView(){
   return `<div class="login-logo">🌸</div><div class="login-t">봄펀치</div>${installCard()}
+  ${helperCard()}
   <div class="card"><h2>직원 로그인</h2>
     <input id="ln" placeholder="이름" autocomplete="username">
     <input id="lp" type="password" inputmode="numeric" maxlength="8" placeholder="PIN 번호" autocomplete="current-password">
@@ -271,7 +293,7 @@ async function pushTest(){
 }
 // 알림을 눌렀을 때 이미 열려 있는 앱을 지원자 화면으로
 if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',e=>{
-  if(e.data&&e.data.tab==='apps'&&S&&S.role==='admin'){ui.tab='apps';refresh().catch(()=>{})}
+  if(e.data&&(e.data.tab==='apps'||e.data.tab==='workers')&&S&&S.role==='admin'){ui.tab=e.data.tab;refresh().catch(()=>{})}
   if(e.data&&e.data.update&&!$('#updbar')){   // 새 버전이 배포됐을 때
     const b=document.createElement('div');b.id='updbar';b.className='updbar';
     b.innerHTML='✨ 새 버전이 있어요 <button class="sm" data-act="reload">새로고침</button>';document.body.appendChild(b);
@@ -597,12 +619,21 @@ function adminView(){
           <button class="sm danger" data-act="delapp" data-id="${a.id}" style="flex:0 0 70px">삭제</button></div></div>`).join('')||'<div class="card sub">아직 지원자가 없습니다.</div>'}`;
   }
   if(ui.tab==='workers'){
-    const rows=S.workers.map(w=>`<tr><td>${esc(w.name)}</td><td>${won(w.wage)}</td>
+    const helpers=S.workers.filter(w=>w.kind==='helper'),staff=S.workers.filter(w=>w.kind!=='helper');
+    const fp=p=>p.length===11?`${p.slice(0,3)}-${p.slice(3,7)}-${p.slice(7)}`:`${p.slice(0,3)}-${p.slice(3,6)}-${p.slice(6)}`;
+    const hcards=helpers.map(w=>`<div class="card"><div class="shh"><b>${esc(w.name)}</b><span class="sub">시급 ${won(w.wage)} · 가입 ${new Date(w.at).toLocaleDateString('ko-KR',{month:'numeric',day:'numeric'})}</span></div>
+      <div style="margin:6px 0">📞 <a href="tel:${w.phone}">${fp(w.phone)}</a> · <a href="sms:${w.phone}">문자</a></div>
+      <div style="margin-bottom:4px">🏦 ${esc(w.bank)} ${esc(w.acct)} <button class="sm ghost" data-act="cp" data-v="${esc(w.acct)}" style="padding:2px 8px">복사</button></div>
+      <div style="margin-bottom:8px">🪪 ${esc(fmtRrn(w.rrn))||'<span class="sub">(확인 불가)</span>'}</div>
+      <div class="row"><button class="sm ghost" data-act="wage" data-id="${w.id}">시급</button><button class="sm danger" data-act="delw" data-id="${w.id}">삭제</button></div></div>`).join('');
+    const rows=staff.map(w=>`<tr><td>${esc(w.name)}</td><td>${won(w.wage)}</td>
       <td><button class="sm ghost" data-act="wage" data-id="${w.id}">시급</button> <button class="sm ghost" data-act="resetpin" data-id="${w.id}">PIN 재설정</button> <button class="sm danger" data-act="delw" data-id="${w.id}">삭제</button></td></tr>`).join('');
     body=`<div class="card"><h2>직원 추가</h2>
       <input id="nn" placeholder="이름"><div class="row"><input id="np" inputmode="numeric" maxlength="8" placeholder="PIN(숫자 4~8자리)"><input id="nw" inputmode="numeric" placeholder="시급" value="${S.settings.minWage}"></div>
       <button style="width:100%" data-act="addw">추가</button></div>
-      <div class="card scroll"><table><tr><th>이름</th><th>시급</th><th></th></tr>${rows||'<tr><td colspan=3 class="sub">등록된 직원이 없습니다</td></tr>'}</table></div>`;
+      <div class="card scroll"><table><tr><th>이름</th><th>시급</th><th></th></tr>${rows||'<tr><td colspan=3 class="sub">등록된 직원이 없습니다</td></tr>'}</table></div>
+      <h2 style="margin:14px 4px 6px">🙌 헬퍼 (${helpers.length}명) <span class="sub" style="font-weight:400">스스로 가입한 사람 · 이름·연락처·계좌·주민번호</span></h2>
+      ${hcards||'<div class="card sub">아직 가입한 헬퍼가 없습니다.</div>'}`;
   }
   if(ui.tab==='settings'){
     const s=S.settings;
@@ -845,11 +876,18 @@ function logout(){token=null;S=null;ITEMS=null;ui.plan=null;closeSheet();try{loc
 function setMsg(m,err){ui.msg=m;ui.err=!!err;const e=$('#msg');if(e){e.textContent=m;e.className='msg '+(err?'err':'ok')}}
 async function login(body){
   ui.msg='로그인 중… (서버가 쉬고 있었다면 조금 걸려요)';ui.err=false;
-  const keep={ln:$('#ln')?.value,lp:$('#lp')?.value,ap:$('#ap')?.value};render();
+  const keep={ln:$('#ln')?.value,lp:$('#lp')?.value,ap:$('#ap')?.value,hn:$('#hn')?.value,hph:$('#hph')?.value};render();
   for(const k in keep)if($('#'+k)&&keep[k])$('#'+k).value=keep[k];   // 다시 그려도 입력한 값은 유지
   try{const r=await api('POST','/api/login',body);token=r.token;try{localStorage.setItem(TKEY,token)}catch(e){}
     ui.msg='';ui.tab='today';await refresh()}
   catch(e){ui.msg=e.message;ui.err=true;render();if(keep.ln&&$('#ln'))$('#ln').value=keep.ln}   // 틀렸을 때 이름은 남겨 둠 (PIN만 다시 입력)
+}
+async function hsignup(){
+  const btn=document.querySelector('[data-act=hsignup]');if(btn)btn.disabled=true;
+  try{
+    const r=await api('POST','/api/helper/signup',{name:$('#hsn').value,phone:normPhone($('#hsp').value),bank:$('#hsb').value,acct:$('#hsa').value,rrn:$('#hsr').value,hp:$('#hsh').value,agree:$('#hsg').checked});
+    token=r.token;try{localStorage.setItem(TKEY,token)}catch(e){}ui.msg='';ui.tab='today';ui.hmode='login';await refresh();
+  }catch(e){if(btn)btn.disabled=false;alert(e.message)}
 }
 async function punch(kind){
   ui.busy=true;const btn=$('#pb');btn.disabled=true;setMsg('위치 확인 중…');
@@ -897,6 +935,10 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-act]');if(!b)return;
   const act=b.dataset.act,id=b.dataset.id;ui.msg='';
   if(act==='wlogin')login({name:$('#ln').value,pin:$('#lp').value});
+  else if(act==='hlogin')login({helper:true,name:$('#hn').value,phone:normPhone($('#hph').value)});
+  else if(act==='hsignup')hsignup();
+  else if(act==='hmode'){ui.hmode=id;ui.msg='';render()}
+  else if(act==='cp'){navigator.clipboard.writeText(b.dataset.v||'').then(()=>alert('복사했어요.'),()=>alert('복사하지 못했어요.'))}
   else if(act==='alogin')login({admin:true,pin:$('#ap').value});
   else if(act==='logout')logout();
   else if(act==='in'||act==='out')punch(act);
