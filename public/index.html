@@ -693,7 +693,7 @@ function adminView(){
       ${detail}
       <div class="sub" style="margin-top:6px">이름을 누르면 그 달의 기록이 펼쳐지고, 잘못된 기록을 삭제할 수 있어요.</div>
       <div class="stat" style="margin-top:8px"><span>합계 ${fmtMin(gm)}</span><b>${won(gp)}</b></div>
-      <div class="sub">휴게 버튼 기록이 있으면 그 시간만, 없으면 자동차감(4h↑30분, 8h↑60분). 8h 초과 1.5배. 주휴·야간·휴일가산, 4대보험·세금은 미포함이니 최종 급여는 확인 후 지급하세요.</div></div>
+      <div class="sub">휴게 버튼 기록이 있으면 그 시간만, 없으면 자동차감(${S.settings.breakRule.map(x=>x.h+'h↑'+x.m+'분').join(', ')} · 설정 탭에서 변경). 8h 초과 1.5배. 주휴·야간·휴일가산, 4대보험·세금은 미포함이니 최종 급여는 확인 후 지급하세요.</div></div>
       ${(()=>{const t=taskTotals(S.records.filter(r=>r.date.startsWith(ui.month)));return t.length?`<div class="card"><h2>작업별 총 시간 (전 직원)</h2>${taskRows(t)}</div>`:''})()}
       ${(()=>{const p=itemStats(S.records.filter(r=>r.date.startsWith(ui.month)));return p.length?`<div class="card scroll"><div class="row"><h2 style="align-self:center">품목별 작업량</h2><button class="sm" data-act="csvitems" style="flex:0 0 auto;margin-bottom:8px">품목 CSV</button></div>
         <table><tr><th>품목</th><th>작업</th><th>수량</th><th>시간</th></tr>${p.map(x=>`<tr><td>${esc(x.item)}</td><td>${esc(x.task)}</td><td>${x.qty}</td><td>${fmtMin(x.min)}</td></tr>`).join('')}</table><div class="sub">여러 품목을 함께 한 시간은 품목 수로 나눠 표시합니다.</div></div>`:''})()}
