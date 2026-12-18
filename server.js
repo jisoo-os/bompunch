@@ -726,6 +726,12 @@ async function api(req, url, body, ip, raw) {
     db.records.push({ id: 'r' + crypto.randomBytes(6).toString('hex'), wid: w.id, date: body.date, in: a, out: b, inLoc: null, outLoc: null, manual: true, segments: [] });
     await save(); return {};
   }
+  if (route === 'POST /api/admin/records/delete') { // 여러 기록 한 번에 삭제
+    const ids = new Set((Array.isArray(body.ids) ? body.ids : []).map(String));
+    if (!ids.size || ids.size > 5000) throw E(400, '삭제할 기록을 골라 주세요.');
+    const gone = db.records.filter(r => ids.has(r.id));
+    db.records = db.records.filter(r => !ids.has(r.id)); await save(); await delPhotos(photoIdsOf(gone)); return { count: gone.length };
+  }
   if ((mm = /^DELETE \/api\/admin\/records\/(\w+)$/.exec(route))) {
     const gone = db.records.filter(r => r.id === mm[1]);
     db.records = db.records.filter(r => r.id !== mm[1]); await save(); await delPhotos(photoIdsOf(gone)); return {}; // 기록의 사진도 함께 지움
