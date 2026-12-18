@@ -307,12 +307,21 @@ function planLoad(date, plan) {
     return { id: sl.id, len, rows };
   });
 }
+// 품목 위치(로케이션): 설정에 { 품목이름: '2동 2B-12' } 로 저장. 선작업 업무에 연결된 품목(또는 내용에 적힌 품목 이름)의 위치를 찾음
+function locOf(it) {
+  if (it.task !== '선작업') return null;
+  const L = db.settings.locs || {}, nm = (db.items.find(x => x.id === it.itemId) || {}).name;
+  if (nm && L[nm]) return { name: nm, place: L[nm] };
+  if (L[it.title]) return { name: it.title, place: L[it.title] };
+  let best = ''; for (const k of Object.keys(L)) if (k.length > best.length && it.title && it.title.includes(k)) best = k;
+  return best ? { name: best, place: L[best] } : null;
+}
 function planView(plan, auth, date) {
   if (!plan) return { note: '', count: null, slots: [], load: [] };
   const nm = id => { const w = db.workers.find(x => x.id === id); return w ? w.name : '?'; };
   const recs = date ? db.records.filter(r => r.date === date) : [], now = Date.now();
   const spentOf = id => recs.reduce((t, r) => t + (r.segments || []).filter(s => s.planId === id).reduce((u, s) => u + Math.max(0, Math.round(((s.end || r.out || now) - s.start) / 60000)), 0), 0);
-  return { note: plan.note, count: Number.isInteger(plan.count) ? plan.count : null, load: date ? planLoad(date, plan) : [], slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, emin: effMin(it), auto: !it.min && !!autoMin(it), spent: spentOf(it.id), names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
+  return { note: plan.note, count: Number.isInteger(plan.count) ? plan.count : null, load: date ? planLoad(date, plan) : [], slots: plan.slots.map(sl => ({ ...sl, items: sl.items.map(it => ({ ...it, loc: locOf(it), emin: effMin(it), auto: !it.min && !!autoMin(it), spent: spentOf(it.id), names: it.wids.map(nm), mine: !!auth.wid && it.wids.includes(auth.wid), done: it.done ? { at: it.done.at, by: it.done.by === 'admin' ? '관리자' : nm(it.done.by) } : null })) })) };
 }
 // 계획 업무를 하던 작업을 마치면 그 업무를 완료로 표시
 function markPlanDone(planId, by) {
@@ -343,7 +352,7 @@ const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) th
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null, breakRule: breakRule() }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, payments: db.payments, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null, breakRule: breakRule() }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, locsText: Object.entries(s.locs || {}).map(([k, v]) => k + '\t' + v).join('\n'), locCount: Object.keys(s.locs || {}).length, payments: db.payments, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
   return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null, breakRule: breakRule() }, tasks: s.tasks, me: { ...pubWorker(me), needContract: me.kind === 'helper' && !contractOf(me.id) }, plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
 }
@@ -516,7 +525,7 @@ async function api(req, url, body, ip, raw) {
     if (memo.length > 500) throw E(400, '특이사항은 500자까지 적을 수 있습니다.');
     target.memo = memo; await save(); return {};
   }
-  if (route === 'GET /api/items') return { items: db.items };
+  if (route === 'GET /api/items') { const L = db.settings.locs || {}; return { items: db.items.map(i => L[i.name] ? { ...i, loc: L[i.name] } : i) }; }
   if (route === 'GET /api/plan') { // 그 날짜의 계획 (직원·관리자 모두 볼 수 있음)
     const date = url.searchParams.get('date'); if (!DATE_RE.test(date || '')) throw E(400, '날짜를 확인하세요.');
     return { date, plan: planView(db.plans[date], auth, date) };
@@ -640,6 +649,16 @@ async function api(req, url, body, ip, raw) {
     if (r.length !== 2 || r.some(x => !(x.h >= 1 && x.h <= 24) || !(x.m >= 0 && x.m <= 240))) throw E(400, '시간(1~24)과 분(0~240)을 확인해 주세요.');
     if (!(r[1].h > r[0].h)) throw E(400, '두 번째 기준 시간이 첫 번째보다 커야 해요.');
     db.settings.breakRule = r; await save(); return { rule: r };
+  }
+  if (route === 'PUT /api/admin/locations') { // 품목 위치 전체 교체. 한 줄에 '품목이름 [탭] 위치'
+    const L = {};
+    for (const line of String(body.text || '').split(/\r?\n/)) {
+      const i = line.indexOf('\t'); if (i < 0) continue;
+      const n = line.slice(0, i).trim().slice(0, 80), p = line.slice(i + 1).trim().slice(0, 60);
+      if (n && p) L[n] = p;
+      if (Object.keys(L).length > 5000) throw E(400, '품목 위치는 최대 5000개까지 넣을 수 있습니다.');
+    }
+    db.settings.locs = L; await save(); return { count: Object.keys(L).length };
   }
   if (route === 'POST /api/admin/pay') { // 헬퍼 주별 결제완료 체크 (실제 송금은 관리자가 직접 하고 여기서는 표시만)
     const w = db.workers.find(x => x.id === body.wid); if (!w) throw E(404, '헬퍼를 찾을 수 없습니다.');

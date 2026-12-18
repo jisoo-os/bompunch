@@ -78,6 +78,7 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
 .tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
 .act{color:var(--g)}
+.loc{margin:4px 0;padding:5px 8px;border-radius:8px;background:rgba(245,158,11,.16);color:#f59e0b;font-size:13px}
 .payrow{border:1px solid var(--line,#444);border-radius:10px;padding:8px 10px;margin:6px 0;line-height:1.6}.payrow.paid{border-color:var(--g)}
 .sh .ct{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1 1 auto;min-height:0;overscroll-behavior:contain}
 .ct{font-size:14px;line-height:1.7}.ct h3{margin:14px 0 4px;font-size:15px}.ct table{width:100%;border-collapse:collapse;margin:8px 0}
@@ -436,7 +437,7 @@ function planItemRow(it,opts){
   const done=it.done,who=it.names&&it.names.length?it.names.map(n=>`<span class="tag ${opts.admin?'':(it.mine?'mine':'')}">${esc(n)}</span>`).join(' '):'<span class="sub">누구나</span>';
   const label=`<b>${planTaskIcon(it.task)} ${esc(it.task||'')}</b> ${esc(it.title||'')}${it.qty?` <b>${esc(it.qty)}</b>`:''}${minText(it)}`;
   const tail=done?`<div class="sub">✓ ${esc(done.by)} ${hm(done.at)} 완료</div>`:'';
-  const memo=it.memo?`<div class="sub">📝 ${esc(it.memo)}</div>`:'';
+  const memo=(it.loc?`<div class="loc">📍 <b>${esc(it.loc.name)}</b> → <b>${esc(it.loc.place)}</b> 로케이션으로 가세요</div>`:'')+(it.memo?`<div class="sub">📝 ${esc(it.memo)}</div>`:'');
   const btns=opts.admin
     ?`<div class="pbtns"><button class="sm ghost" data-act="pidone" data-id="${it.id}">${done?'완료 취소':'✓ 완료'}</button><button class="sm ghost" data-act="piedit" data-id="${it.id}">수정</button><button class="sm danger" data-act="pidel" data-id="${it.id}">✕</button></div>`
     :(done?'':`<div class="pbtns">${S.tasks.some(t=>t.name===it.task)?`<button class="sm" data-act="plstart" data-id="${it.id}">시작</button>`:''}<button class="sm ghost" data-act="pldone" data-id="${it.id}">✓</button></div>`);
@@ -752,6 +753,10 @@ function adminView(){
       <div class="sub" style="margin-bottom:8px">${S.hasAdminSig?'✅ 서명이 등록돼 있어요. 헬퍼가 계약서에 서명하면 자동으로 같이 찍혀요. 다시 하면 새 서명으로 바뀌어요.':'아직 등록 전이에요. 한 번 서명해 두면 헬퍼가 서명할 때마다 자동으로 같이 찍혀요.'}</div>
       <canvas class="pad" id="admpad"></canvas>
       <div class="row" style="margin-top:6px"><button class="ghost sm" data-act="padclear" data-id="admpad">지우기</button><button data-act="savesig">서명 저장</button>${S.hasAdminSig?'<button class="ghost sm danger" data-act="clearsig">등록 삭제</button>':''}</div></div>
+      <div class="card"><h2>📍 품목 위치 (로케이션)</h2>
+      <div class="sub" style="margin-bottom:8px">선작업 업무에 품목이 연결되어 있으면 <b>"○○ → 2동 2B-12 로케이션으로 가세요"</b> 안내가 헬퍼 계획 화면에 나와요. 한 줄에 <b>품목이름 [탭] 위치</b>. 현재 ${S.locCount||0}개 등록됨.</div>
+      <textarea id="locs" rows="6" placeholder="백 50-70&#9;1동 1B-01&#10;흑 20-30&#9;2동 2A-07">${esc(S.locsText||'')}</textarea>
+      <button style="width:100%" data-act="saveloc">품목 위치 저장</button></div>
       <div class="card"><h2>☕ 휴게 자동 차감 (급여 계산)</h2>
       <div class="sub" style="margin-bottom:8px">헬퍼가 휴게 버튼을 누르지 않은 날에 쓰는 규칙이에요. 휴게 버튼을 누른 날은 누른 시간만 빠져요. 기본값은 7시간 이상이면 120분(쉬는시간+점심시간)이라서, 8시간 근무가 <b>실근무 6시간</b>(12,000원 × 6 = 72,000원)이 돼요.</div>
       <div class="row" style="align-items:center"><input class="brk" id="br0h" type="number" min="1" max="24" value="${S.settings.breakRule[0].h}" style="margin:0"><span style="flex:0 0 auto">시간 이상 →</span><input class="brk" id="br0m" type="number" min="0" max="240" value="${S.settings.breakRule[0].m}" style="margin:0"><span style="flex:0 0 auto">분</span></div>
@@ -822,7 +827,7 @@ async function openItemSheet(t){
   const s=sheetEl();
   s.innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh"><div class="shh"><b>${esc(t.name)} · 품목 선택</b><button class="ghost sm" data-act="closesheet">닫기</button></div><div class="sub">불러오는 중…</div></div>`;
   let items;try{items=await loadItems()}catch(er){closeSheet();return alert(er.message)}
-  const list=items.map(i=>`<div class="it" data-act="selitem" data-id="${i.id}" data-s="${esc((i.name+' '+i.code).toLowerCase())}"><b>${esc(i.name)}</b>${i.code?` <span class="sub">${esc(i.code)}</span>`:''}</div>`).join('');
+  const list=items.map(i=>`<div class="it" data-act="selitem" data-id="${i.id}" data-s="${esc((i.name+' '+i.code).toLowerCase())}"><b>${esc(i.name)}</b>${i.code?` <span class="sub">${esc(i.code)}</span>`:''}${i.loc?`<div class="loc">📍 ${esc(i.loc)} 로케이션으로 가세요</div>`:''}</div>`).join('');
   const multi=t.kind==='multi';
   s.innerHTML=`<div class="shbg" data-act="closesheet"></div><div class="sh">
     <div class="shh"><b>${esc(t.name)} · 품목 선택${multi?' (여러 개 가능)':''}</b><button class="ghost sm" data-act="closesheet">닫기</button></div>
@@ -1119,6 +1124,7 @@ document.addEventListener('click',async e=>{
   else if(act==='pidone'){const it=ui.plan.slots.flatMap(sl=>sl.items).find(i=>i.id===id);run(async()=>{await api('POST','/api/admin/plan/done',{date:ui.planDate,itemId:id,done:!it.done});await loadPlan()})}
   else if(act==='openr'){ui.openR=ui.openR===id?null:id;render()}
   else if(act==='savestd'){const std={};document.querySelectorAll('.wstd').forEach(x=>{if(x.value.trim()!=='')std[x.dataset.t]=x.value});run(()=>api('PUT','/api/admin/workstd',{std}),'작업 기준을 저장했습니다.')}
+  else if(act==='saveloc'){run(async()=>{const r=await api('PUT','/api/admin/locations',{text:$('#locs').value});ITEMS=null;return r},'품목 위치를 저장했어요.')}
   else if(act==='savebrk'){const v=id=>Number($('#'+id).value);run(()=>api('PUT','/api/admin/breakrule',{rule:[{h:v('br0h'),m:v('br0m')},{h:v('br1h'),m:v('br1m')}]}),'휴게 규칙을 저장했어요. 급여 계산에 바로 적용돼요.')}
   else if(act==='paywk'){const cur=ui.payWeek||mondayOf(ymd(new Date()));ui.payWeek=id==='0'?mondayOf(ymd(new Date())):shiftDate(cur,7*Number(id));render()}
   else if(act==='paytoggle'){
