@@ -111,6 +111,19 @@ async function delPhotos(ids) {
   if (pool) return pool.query('delete from photos where id = any($1)', [ids]);
   for (const id of ids) { await fs.promises.rm(path.join(PHOTO_DIR, id), { force: true }); await fs.promises.rm(path.join(PHOTO_DIR, id + '.mime'), { force: true }); }
 }
+// 퇴근을 깜빡해 출근 후 14시간이 지난 기록은 자동 마감: 출근 + 8시간에 퇴근 처리하고 autoClosed 표시 (관리자가 월 정산에서 확인·수정)
+const AUTO_CLOSE_AFTER = 14 * 3600e3, AUTO_CLOSE_SHIFT = 8 * 3600e3;
+async function closeStale(now = Date.now()) {
+  let n = 0;
+  for (const r of db.records) {
+    if (r.out || now - r.in < AUTO_CLOSE_AFTER) continue;
+    const out = r.in + AUTO_CLOSE_SHIFT;
+    (r.segments || []).forEach(sg => { if (!sg.end) sg.end = Math.max(sg.start, out); });
+    r.out = out; r.outLoc = null; r.autoClosed = true; n++;
+  }
+  if (n) await save();
+  return n;
+}
 const photoIdsOf = recs => recs.flatMap(r => (r.segments || []).flatMap(s => (s.photos || []).map(p => p.id)));
 async function purgePhotos() { // 보관 기간이 지난 사진 정리
   const lim = Date.now() - PHOTO_KEEP_DAYS * 864e5, old = [];
@@ -441,6 +454,7 @@ async function api(req, url, body, ip, raw) {
       if (d - acc > s.radius) throw E(403, `근무지에서 ${Math.round(d)}m 떨어져 있어요. (허용 ${s.radius}m)`);
       loc = { lat, lng, d: Math.round(d) };
     }
+    await closeStale();
     const now = Date.now(), open = db.records.find(r => r.wid === auth.wid && !r.out);
     if (body.kind === 'in') {
       if (open) throw E(409, '이미 출근 상태입니다.');
@@ -786,6 +800,8 @@ const server = http.createServer(async (req, res) => {
 loadDb().then(() => {
   server.listen(PORT, () => console.log('bompunch on :' + PORT, pool ? '(postgres)' : '(file)'));
   const tidy = () => purgePhotos().catch(e => console.error('photo purge failed', e.message));
+  const sweep = () => closeStale().then(n => { if (n) console.log('auto-closed', n, 'stale records'); }).catch(e => console.error('auto close failed', e.message));
+  sweep(); setInterval(sweep, 3600e3); // 퇴근 안 찍은 기록은 매시간 자동 마감
   tidy(); setInterval(tidy, 6 * 3600e3); // 90일 지난 사진은 6시간마다 정리
 })
   .catch(e => { console.error(e); process.exit(1); });
