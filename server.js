@@ -70,6 +70,7 @@ async function loadDb() {
     db.settings.taskVer = 2; changed = true;
   }
   if (!db.milkruns) { db.milkruns = []; changed = true; }
+  if (!db.runsShipped) { db.runsShipped = {}; changed = true; }
   if (!db.plans) { db.plans = {}; changed = true; } // 날짜별 계획
   if (!db.contracts) { db.contracts = []; changed = true; } // 헬퍼가 서명한 계약서
   if (!db.payments) { db.payments = {}; changed = true; } // 헬퍼 주별 결제완료 체크 { '헬퍼id|월요일날짜': {at, amount} }
@@ -347,12 +348,14 @@ function matchItem(name, code) {
   return it ? { id: it.id, name: it.name, code: it.code } : { id: 'x' + crypto.createHash('sha1').update(name).digest('hex').slice(0, 10), name, code: code || '' };
 }
 // 밀크런: 어제 이후 상차분만. 그로스: 준비완료 전인 건 전부 (OPS에서 준비완료되면 다음 등록 때 빠짐)
-const upcomingRuns = type => { const from = kstDate(Date.now() - 864e5); return db.milkruns.filter(r => (r.type || 'milkrun') === type && (type === 'growth' || r.date >= from)).sort((a, b) => a.date.localeCompare(b.date) || a.center.localeCompare(b.center)); };
+// 출고완료 표시는 (종류|날짜|센터) 로 따로 저장해서, OPS에서 목록을 다시 옮겨 와도 유지됨
+const runKey = r => (r.type || 'milkrun') + '|' + r.date + '|' + r.center;
+const upcomingRuns = (type, all) => { const from = kstDate(Date.now() - 864e5); return db.milkruns.filter(r => (r.type || 'milkrun') === type && (type === 'growth' || r.date >= from) && (all || !db.runsShipped[runKey(r)])).map(r => all ? { ...r, shipped: db.runsShipped[runKey(r)] || null } : r).sort((a, b) => a.date.localeCompare(b.date) || a.center.localeCompare(b.center)); };
 const findItem = id => { const it = db.items.find(x => x.id === id); if (!it) throw E(400, '품목을 선택해 주세요.'); return { id: it.id, name: it.name, code: it.code }; };
 
 function state(auth) {
   const s = db.settings;
-  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null, breakRule: breakRule() }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, locsText: Object.entries(s.locs || {}).map(([k, v]) => k + '\t' + v).join('\n'), locCount: Object.keys(s.locs || {}).length, payments: db.payments, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun'), growths: upcomingRuns('growth'), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
+  if (auth.role === 'admin') return { role: 'admin', settings: { name: s.name, radius: s.radius, minWage: s.minWage, hasLoc: s.lat != null, breakRule: breakRule() }, tasks: s.tasks, itemCount: db.items.length, recruit: s.recruit, locsText: Object.entries(s.locs || {}).map(([k, v]) => k + '\t' + v).join('\n'), locCount: Object.keys(s.locs || {}).length, payments: db.payments, workStd: s.workStd || {}, hasAdminSig: !!s.adminSig, contractWage: contractWage(), applications: db.applications, pushCount: db.pushSubs.length, milkruns: upcomingRuns('milkrun', true), growths: upcomingRuns('growth', true), runsAt: db.runsAt, smsOn: !!(process.env.SOLAPI_API_KEY && process.env.SOLAPI_API_SECRET && process.env.SMS_FROM && process.env.NOTIFY_PHONE), workers: db.workers.map(adminWorker), records: db.records };
   const me = db.workers.find(w => w.id === auth.wid); if (!me) throw E(401, '계정을 찾을 수 없습니다.');
   return { role: 'worker', settings: { name: s.name, radius: s.radius, hasLoc: s.lat != null, breakRule: breakRule() }, tasks: s.tasks, me: { ...pubWorker(me), needContract: me.kind === 'helper' && !contractOf(me.id) }, plan: planView(planOfToday(), auth, kstDate(Date.now())), planDate: kstDate(Date.now()), records: db.records.filter(r => r.wid === me.id) };
 }
@@ -618,6 +621,12 @@ async function api(req, url, body, ip, raw) {
     });
     db.milkruns = db.milkruns.filter(r => (r.type || 'milkrun') !== type).concat(runs);
     db.runsAt[type] = Date.now(); await save(); return { type, count: runs.length };
+  }
+  if (route === 'POST /api/admin/run-shipped') { // 출고완료 표시/해제 → 헬퍼 선택 목록에서 빠짐
+    const r = db.milkruns.find(x => x.id === body.id); if (!r) throw E(404, '목록에 없는 건입니다. 새로고침해 주세요.');
+    if (body.shipped) db.runsShipped[runKey(r)] = Date.now(); else delete db.runsShipped[runKey(r)];
+    const old = kstDate(Date.now() - 60 * 864e5); for (const k of Object.keys(db.runsShipped)) if (k.split('|')[1] < old) delete db.runsShipped[k];
+    await save(); return { shipped: !!body.shipped };
   }
   if (route === 'DELETE /api/admin/milkruns') {
     const type = url.searchParams.get('type') === 'growth' ? 'growth' : 'milkrun';

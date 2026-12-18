@@ -78,6 +78,7 @@ textarea{width:100%;padding:12px;border:1px solid var(--bd);border-radius:10px;f
 .runcard.mr{border-left:5px solid #3b82f6}.runcard.gr{border-left:5px solid #a855f7}
 .tk.mr{border-color:#3b82f6}.tk.gr{border-color:#a855f7}.tk.mr.on{background:#2563eb;border-color:#2563eb}.tk.gr.on{background:#9333ea;border-color:#9333ea}
 .act{color:var(--g)}
+.mrec.shipped{opacity:.6}
 .loc{margin:4px 0;padding:5px 8px;border-radius:8px;background:rgba(245,158,11,.16);color:#f59e0b;font-size:13px}
 .payrow{border:1px solid var(--line,#444);border-radius:10px;padding:8px 10px;margin:6px 0;line-height:1.6}.payrow.paid{border-color:var(--g)}
 .sh .ct{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1 1 auto;min-height:0;overscroll-behavior:contain}
@@ -341,7 +342,7 @@ function runCard(ty,list){
   const rt=RT[ty],at=S.runsAt&&S.runsAt[ty];
   return `<div class="card runcard ${rt.cls}"><h2>${rt.icon} ${rt.name} 목록 <span class="sub" style="font-weight:400">(헬퍼가 ${rt.name} 버튼에서 고름)</span></h2>
     <div class="sub" style="margin-bottom:8px">${at?'마지막 등록 '+new Date(at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'아직 등록된 적이 없어요'} · ${rt.src}을 옮겨 옵니다.</div>
-    ${(list||[]).map(r=>`<div class="mrec"><div><b>${esc(r.center)}</b> <span class="sub">${runDate(r.date)} 상차</span><div class="sub">${r.items.map(i=>esc(i.name)+' '+i.qty.toLocaleString('ko-KR')+'개').join(', ')}${r.note?' · 📝 '+esc(r.note):''}</div></div></div>`).join('')||`<div class="sub">${rt.empty}</div>`}
+    ${(list||[]).map(r=>`<div class="mrec ${r.shipped?'shipped':''}"><div><b>${esc(r.center)}</b> <span class="sub">${runDate(r.date)} 상차</span>${r.shipped?' <span class="tag mine">✓ 출고완료</span>':''}<div class="sub">${r.items.map(i=>esc(i.name)+' '+i.qty.toLocaleString('ko-KR')+'개').join(', ')}${r.note?' · 📝 '+esc(r.note):''}</div></div><button class="sm ${r.shipped?'ghost':''}" data-act="runship" data-id="${r.id}" data-v="${r.shipped?0:1}">${r.shipped?'완료 취소':'🚚 출고완료'}</button></div>`).join('')||`<div class="sub">${rt.empty}</div>`}
     ${(list||[]).length?`<button class="ghost sm" style="margin-top:8px" data-act="delruns" data-id="${ty}">${rt.name} 목록 모두 지우기</button>`:''}</div>`;
 }
 function taskTotals(records){
@@ -1085,6 +1086,7 @@ document.addEventListener('click',async e=>{
   else if(act==='resume')startTask({taskId:'resume'},true);
   else if(act==='pickrun')startTask({taskId:id,milkrunId:b.dataset.run});
   else if(act==='manualitems'){const t=S.tasks.find(x=>x.id===id);if(t)openItemSheet(t)}
+  else if(act==='runship'){const v=b.dataset.v==='1';run(()=>api('POST','/api/admin/run-shipped',{id,shipped:v}),v?'출고완료로 표시했어요. 헬퍼 선택 목록에서 빠져요.':'출고완료를 취소했어요.')}
   else if(act==='delruns'){const rt=RT[id==='growth'?'growth':'milkrun'];if(confirm(`등록된 ${rt.name} 목록을 모두 지울까요? (지난 근무 기록은 그대로 남습니다)`))run(()=>api('DELETE','/api/admin/milkruns?type='+(id==='growth'?'growth':'milkrun')),rt.name+' 목록을 지웠습니다.')}
   else if(act==='qok'){
     let result;
