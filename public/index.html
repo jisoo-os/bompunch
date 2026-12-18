@@ -172,7 +172,7 @@ function calc(r,wage){
   const total=Math.max(0,Math.round((r.out-r.in)/60000));
   // 휴게 버튼을 누른 기록이 있으면 그 시간만, 없으면 법정 기준으로 자동 차감
   const bseg=(r.segments||[]).filter(s=>s.task==='break'&&s.end).reduce((a,s)=>a+Math.round((s.end-s.start)/60000),0);
-  const br=(S&&S.settings&&S.settings.breakRule)||[{h:4,m:30},{h:8,m:60}];   // 관리자가 설정한 자동 차감 규칙
+  const br=(S&&S.settings&&S.settings.breakRule)||[{h:4,m:30},{h:7,m:120}];   // 관리자가 설정한 자동 차감 규칙
   const brk=bseg>0?Math.min(bseg,total):Math.min(total,total>=br[1].h*60?br[1].m:total>=br[0].h*60?br[0].m:0);
   const net=total-brk, reg=Math.min(net,480), ot=Math.max(net-480,0);
   return {total,brk,net,reg,ot,pay:wage*reg/60+wage*1.5*ot/60};
@@ -755,7 +755,7 @@ function adminView(){
       <canvas class="pad" id="admpad"></canvas>
       <div class="row" style="margin-top:6px"><button class="ghost sm" data-act="padclear" data-id="admpad">지우기</button><button data-act="savesig">서명 저장</button>${S.hasAdminSig?'<button class="ghost sm danger" data-act="clearsig">등록 삭제</button>':''}</div></div>
       <div class="card"><h2>☕ 휴게 자동 차감 (급여 계산)</h2>
-      <div class="sub" style="margin-bottom:8px">헬퍼가 휴게 버튼을 누르지 않은 날에 쓰는 규칙이에요. 휴게 버튼을 누른 날은 누른 시간만 빠져요. 예) 6시간 이상이면 60분으로 하면 7시간 근무가 <b>6시간</b>(12,000원 × 6 = 72,000원)이 돼요.</div>
+      <div class="sub" style="margin-bottom:8px">헬퍼가 휴게 버튼을 누르지 않은 날에 쓰는 규칙이에요. 휴게 버튼을 누른 날은 누른 시간만 빠져요. 기본값은 7시간 이상이면 120분(쉬는시간+점심시간)이라서, 8시간 근무가 <b>실근무 6시간</b>(12,000원 × 6 = 72,000원)이 돼요.</div>
       <div class="row" style="align-items:center"><input class="brk" id="br0h" type="number" min="1" max="24" value="${S.settings.breakRule[0].h}" style="margin:0"><span style="flex:0 0 auto">시간 이상 →</span><input class="brk" id="br0m" type="number" min="0" max="240" value="${S.settings.breakRule[0].m}" style="margin:0"><span style="flex:0 0 auto">분</span></div>
       <div class="row" style="align-items:center;margin-top:6px"><input class="brk" id="br1h" type="number" min="1" max="24" value="${S.settings.breakRule[1].h}" style="margin:0"><span style="flex:0 0 auto">시간 이상 →</span><input class="brk" id="br1m" type="number" min="0" max="240" value="${S.settings.breakRule[1].m}" style="margin:0"><span style="flex:0 0 auto">분</span></div>
       <button style="width:100%;margin-top:8px" data-act="savebrk">휴게 규칙 저장</button></div>

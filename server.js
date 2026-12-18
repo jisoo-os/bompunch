@@ -174,8 +174,8 @@ const CONTRACT = {
     ['제5조 손해배상', '“을”의 귀책사유로 계약이 불이행되거나 “갑”에 손해를 야기한 경우, “을”은 “갑”이 제시한 손해배상의 책임을 진다.'],
   ],
 };
-// 휴게 자동 차감: 휴게 버튼을 안 눌렀을 때 쓰는 규칙. 기본은 근로기준법(4시간 30분, 8시간 60분)
-const breakRule = () => db.settings.breakRule || [{ h: 4, m: 30 }, { h: 8, m: 60 }];
+// 휴게 자동 차감: 휴게 버튼을 안 눌렀을 때 쓰는 규칙. 기본은 봄찬 기준: 4시간 이상 30분, 7시간 이상 120분(쉬는시간+점심시간 2시간 → 8시간 근무 = 실근무 6시간)
+const breakRule = () => db.settings.breakRule || [{ h: 4, m: 30 }, { h: 7, m: 120 }];
 const contractWage = () => Number(db.settings.contractWage) || 12000;
 const contractOf = wid => db.contracts.find(c => c.wid === wid);
 const needsContract = auth => { if (auth.role !== 'worker') return false; const w = db.workers.find(x => x.id === auth.wid); return !!(w && w.kind === 'helper' && !contractOf(w.id)); };
