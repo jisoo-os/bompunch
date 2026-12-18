@@ -195,7 +195,7 @@ function render(){
   const a=$('#app');
   a.className='wrap'+(S&&S.role==='admin'?' wide':'');
   if(token&&!S){a.innerHTML=splashView();return}   // 로그인된 사람에게 서버 응답 전에 로그인 화면이 보이지 않게
-  if(!token||!S){a.innerHTML=loginView();return}
+  if(!token||!S){a.innerHTML=loginView();initPads();return}
   if(S.role==='worker'&&S.me&&S.me.needContract){   // 헬퍼는 계약서에 서명해야 시작할 수 있음
     a.innerHTML=contractScreen();initPads();
     if(!ui.ct&&!ui.ctLoading){ui.ctLoading=true;api('GET','/api/contract').then(r=>{ui.ct=r;ui.ctLoading=false;render()}).catch(e=>{ui.ctLoading=false;ui.msg=e.message;ui.err=true})}
@@ -244,25 +244,14 @@ function loadApp(){   // 서버가 응답하지 않아도 로그인은 유지 (�
 const BANKS=['국민','신한','우리','하나','농협','기업','카카오뱅크','토스뱅크','케이뱅크','새마을금고','우체국','SC제일','신협','수협','부산','대구','광주','경남','전북','제주','기타'];
 const fmtRrn=d=>String(d||'').length===13?d.slice(0,6)+'-'+d.slice(6):String(d||'');
 function helperCard(){
-  if(ui.hmode==='signup')return `<div class="card"><h2>🙌 헬퍼 처음이에요</h2>
-    <div class="sub" style="margin-bottom:8px">비밀번호 없이 아래 정보만 적으면 바로 시작해요. 다음부터는 <b>이름 + 휴대폰 번호</b>로 들어와요.</div>
-    <input id="hsn" placeholder="이름" maxlength="20" autocomplete="name">
-    <input id="hsp" type="tel" inputmode="tel" placeholder="휴대폰 번호 (010-0000-0000)" autocomplete="tel">
-    <select id="hsb"><option value="">은행 선택</option>${BANKS.map(b=>`<option>${b}</option>`).join('')}</select>
-    <input id="hsa" inputmode="numeric" placeholder="계좌번호 (숫자만)" autocomplete="off">
-    <input id="hsr" type="password" inputmode="numeric" maxlength="14" placeholder="주민등록번호 13자리" autocomplete="off">
-    <input id="hsh" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px">
-    <label class="agree"><input type="checkbox" id="hsg"><span><b>[필수]</b> 개인정보 수집·이용에 동의합니다</span></label>
-    <div class="sub" style="margin-bottom:10px">· 수집 항목: 이름, 휴대폰 번호, 은행·계좌번호, 주민등록번호<br>· 이용 목적: 출퇴근·근무 기록 관리와 급여 지급, 세금 신고<br>· 보관: 암호화해서 저장하고 관리자만 볼 수 있으며, 근무 관계가 끝나면 삭제를 요청할 수 있습니다.<br>· 동의하지 않으면 가입할 수 없습니다.</div>
-    <button style="width:100%" data-act="hsignup">가입하고 시작하기</button>
-    <button class="ghost" style="width:100%;margin-top:8px" data-act="hmode" data-id="login">← 이미 가입했어요</button></div>`;
   return `<div class="card"><h2>🙌 헬퍼 로그인</h2>
     <input id="hn" placeholder="이름" autocomplete="name">
     <input id="hph" type="tel" inputmode="tel" placeholder="휴대폰 번호 (010-0000-0000)" autocomplete="tel">
     <button style="width:100%" data-act="hlogin">로그인</button>
-    <button class="ghost" style="width:100%;margin-top:8px" data-act="hmode" data-id="signup">처음이에요 (가입)</button></div>`;
+    <button class="ghost" style="width:100%;margin-top:8px" data-act="hmode" data-id="signup">처음이에요 (계약서 작성)</button></div>`;
 }
 function loginView(){
+  if(ui.hmode==='signup')return contractScreen(true);   // 처음 온 헬퍼: 계약서를 작성하고 서명하면 바로 시작
   return `<div class="login-logo">🌸</div><div class="login-t">봄펀치</div>${installCard()}
   ${helperCard()}
   <div class="card"><h2>직원 로그인</h2>
@@ -567,26 +556,35 @@ function contractDoc(T,d,rows){
       <tr><th>은행명 / 계좌번호</th><td>${esc(d.bank||'')} ${esc(d.acct||'')}</td></tr>
       <tr><th>계약자 서명</th><td>${sg}</td></tr>`}</table></div>`;
 }
-function contractScreen(){
-  const head=`<div class="shh" style="margin-bottom:8px"><b>🌸 봄펀치</b><button class="ghost sm" data-act="logout">로그아웃</button></div>`;
-  const T=ui.ct;
+// signup=true: 처음 온 헬퍼(로그인 전)가 이름·휴대폰·주민번호·계좌까지 직접 적는 계약서 / false: 예전에 가입만 해 둔 헬퍼가 서명만 하는 계약서
+function contractScreen(signup){
+  const head=signup?`<div class="shh" style="margin-bottom:8px"><b>🌸 봄펀치</b><button class="ghost sm" data-act="hmode" data-id="login">← 로그인으로</button></div>`
+    :`<div class="shh" style="margin-bottom:8px"><b>🌸 봄펀치</b><button class="ghost sm" data-act="logout">로그아웃</button></div>`;
+  const T=signup?ui.tpl:ui.ct;
+  if(signup&&!T&&!ui.tplLoading){ui.tplLoading=true;api('GET','/api/contract/template').then(r=>{ui.tpl=r;ui.tplLoading=false;render()}).catch(e=>{ui.tplLoading=false;ui.msg=e.message;ui.err=true;render()})}
   if(!T)return head+`<div class="card sub">${ui.msg?esc(ui.msg):'계약서를 불러오는 중…'}</div>`;
   const m=T.me||{};
-  const rows=`<tr><th>계약일자</th><td>${T.today.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$1년 $2월 $3일')}</td></tr>
-    <tr><th>계약기간</th><td><input type="date" id="cf" value="${T.today}"> ~ <input type="date" id="ct2"></td></tr>
-    <tr><th>회사명</th><td>${esc(T.company)}</td></tr><tr><th>회사 주소</th><td>${esc(T.addr)}</td></tr>
-    <tr><th>감독자 서명</th><td><span class="sub">관리자가 서명해요</span></td></tr>
-    <tr><th>계약자명 / 연락처</th><td>${esc(m.name)} / ${esc(m.phone)}</td></tr>
+  const idRows=signup?`<tr><th>계약자명 / 연락처</th><td><input id="hsn" placeholder="이름" maxlength="20" autocomplete="name"><input id="hsp" type="tel" inputmode="tel" placeholder="휴대폰 번호 (010-0000-0000)" autocomplete="tel" style="margin-top:6px"></td></tr>
+    <tr><th>주소</th><td><input id="caddr" placeholder="사는 곳 주소" maxlength="120" autocomplete="street-address"></td></tr>
+    <tr><th>주민등록번호</th><td><input id="hsr" type="password" inputmode="numeric" maxlength="14" placeholder="13자리 (프리랜서 급여 등록에 필수)" autocomplete="off"></td></tr>
+    <tr><th>은행명 / 계좌번호</th><td><select id="hsb"><option value="">은행 선택</option>${(T.banks||BANKS).map(b=>`<option>${esc(b)}</option>`).join('')}</select><input id="hsa" inputmode="numeric" placeholder="계좌번호 (숫자만)" autocomplete="off" style="margin-top:6px"></td></tr>`
+    :`<tr><th>계약자명 / 연락처</th><td>${esc(m.name)} / ${esc(m.phone)}</td></tr>
     <tr><th>주소</th><td><input id="caddr" placeholder="사는 곳 주소" maxlength="120" autocomplete="street-address"></td></tr>
     <tr><th>주민등록번호</th><td>${esc(m.rrn)}</td></tr>
     <tr><th>은행명 / 계좌번호</th><td>${esc(m.bank)} ${esc(m.acct)}</td></tr>`;
-  return head+`<div class="card"><h2>✍️ 계약서 서명</h2><div class="sub" style="margin-bottom:8px">내용을 읽고 맨 아래에 서명하면 시작할 수 있어요. 주민번호·계좌는 가입 때 적은 내용이에요.</div>
+  const rows=`<tr><th>계약일자</th><td>${T.today.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$1년 $2월 $3일')}</td></tr>
+    <tr><th>계약기간</th><td><input type="date" id="cf" value="${T.today}"> ~ <input type="date" id="ct2"></td></tr>
+    <tr><th>회사명</th><td>${esc(T.company)}</td></tr><tr><th>회사 주소</th><td>${esc(T.addr)}</td></tr>
+    <tr><th>감독자 서명</th><td><span class="sub">관리자가 서명해요</span></td></tr>${idRows}`;
+  return head+`<div class="card"><h2>✍️ ${signup?'헬퍼 계약서 작성':'계약서 서명'}</h2><div class="sub" style="margin-bottom:8px">${signup?'내용을 읽고 표를 채운 뒤 맨 아래에 서명하면 바로 시작할 수 있어요. 비밀번호는 없고, 다음부터는 <b>이름 + 휴대폰 번호</b>로 들어와요.':'내용을 읽고 맨 아래에 서명하면 시작할 수 있어요. 주민번호·계좌는 가입 때 적은 내용이에요.'}</div>
     ${contractDoc(T,{name:m.name,wage:T.wage},rows)}
     <div style="margin:10px 0 4px"><b>계약자 서명</b> <span class="sub">(아래 칸에 손가락으로 서명)</span></div>
     <canvas class="pad" id="cpad"></canvas>
     <div class="row" style="margin:6px 0"><button class="ghost sm" data-act="padclear" data-id="cpad">서명 지우기</button></div>
-    <label class="agree"><input type="checkbox" id="cagree"><span>계약서 내용을 모두 읽고 동의하며, 위 서명이 제 서명임을 확인합니다.</span></label>
-    <button style="width:100%" id="csign" data-act="ctsign">서명하고 시작하기</button></div>`;
+    ${signup?'<input id="hsh" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px">':''}
+    <label class="agree"><input type="checkbox" id="cagree"><span><b>[필수]</b> 계약서 내용을 모두 읽고 동의하며${signup?', 이름·휴대폰 번호·주소·주민등록번호·계좌번호를 급여 지급과 근무 관리를 위해 수집·이용하는 것에 동의합니다':''}. 위 서명은 제 서명입니다.</span></label>
+    ${signup?'<div class="sub" style="margin-bottom:10px">· 주민등록번호와 계좌번호는 암호화해서 저장하고 관리자만 볼 수 있어요.<br>· 근무 관계가 끝나면 삭제를 요청할 수 있어요.<br>· 동의하지 않으면 계약서를 작성할 수 없어요.</div>':''}
+    <button style="width:100%" id="csign" data-act="${signup?'ctsignup':'ctsign'}">서명하고 시작하기</button></div>`;
 }
 async function ctSign(){
   const btn=$('#csign');
@@ -999,12 +997,15 @@ async function login(body){
     ui.msg='';ui.tab='today';await refresh()}
   catch(e){ui.msg=e.message;ui.err=true;render();if(keep.ln&&$('#ln'))$('#ln').value=keep.ln}   // 틀렸을 때 이름은 남겨 둠 (PIN만 다시 입력)
 }
-async function hsignup(){
-  const btn=document.querySelector('[data-act=hsignup]');if(btn)btn.disabled=true;
+async function ctSignup(){   // 처음 온 헬퍼: 계약서 작성 + 서명 → 계정 생성
+  const btn=$('#csign');
+  const sig=padData('cpad');if(!sig)return alert('서명을 해 주세요.');
+  btn.disabled=true;
   try{
-    const r=await api('POST','/api/helper/signup',{name:$('#hsn').value,phone:normPhone($('#hsp').value),bank:$('#hsb').value,acct:$('#hsa').value,rrn:$('#hsr').value,hp:$('#hsh').value,agree:$('#hsg').checked});
-    token=r.token;try{localStorage.setItem(TKEY,token)}catch(e){}ui.msg='';ui.tab='today';ui.hmode='login';await refresh();
-  }catch(e){if(btn)btn.disabled=false;alert(e.message)}
+    const r=await api('POST','/api/helper/contract',{name:$('#hsn').value,phone:normPhone($('#hsp').value),bank:$('#hsb').value,acct:$('#hsa').value,rrn:$('#hsr').value,hp:$('#hsh').value,
+      from:$('#cf').value,to:$('#ct2').value,addr:$('#caddr').value,sig,agree:$('#cagree').checked});
+    token=r.token;try{localStorage.setItem(TKEY,token)}catch(e){}ui.msg='';ui.tab='today';ui.hmode='login';ui.tpl=null;await refresh();
+  }catch(e){btn.disabled=false;alert(e.message)}
 }
 async function punch(kind){
   ui.busy=true;const btn=$('#pb');btn.disabled=true;setMsg('위치 확인 중…');
@@ -1053,7 +1054,7 @@ document.addEventListener('click',async e=>{
   const act=b.dataset.act,id=b.dataset.id;ui.msg='';
   if(act==='wlogin')login({name:$('#ln').value,pin:$('#lp').value});
   else if(act==='hlogin')login({helper:true,name:$('#hn').value,phone:normPhone($('#hph').value)});
-  else if(act==='hsignup')hsignup();
+  else if(act==='ctsignup')ctSignup();
   else if(act==='copyhelper'){navigator.clipboard.writeText(location.origin+'/').then(()=>alert('앱 주소를 복사했어요. 헬퍼에게 보내 주세요.'),()=>alert('복사하지 못했어요.'))}
   else if(act==='padclear')padClear(id)
   else if(act==='ctsign')ctSign()

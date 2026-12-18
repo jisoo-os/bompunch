@@ -180,6 +180,25 @@ const contractWage = () => Number(db.settings.contractWage) || 12000;
 const contractOf = wid => db.contracts.find(c => c.wid === wid);
 const needsContract = auth => { if (auth.role !== 'worker') return false; const w = db.workers.find(x => x.id === auth.wid); return !!(w && w.kind === 'helper' && !contractOf(w.id)); };
 const sigOk = v => { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(v || '')); if (!m || v.length > 150000) return false; const b = Buffer.from(m[1], 'base64'); return b.length > 200 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])); };
+// 계약서에 헬퍼가 적는 부분(기간·주소·동의·서명)을 검사
+function contractFields(body) {
+  const from = String(body.from || ''), to = String(body.to || ''), addr = String(body.addr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) throw E(400, '계약기간 시작일과 종료일을 골라 주세요.');
+  if (to < from) throw E(400, '종료일이 시작일보다 빠릅니다.');
+  if (addr.length < 5 || addr.length > 120) throw E(400, '주소를 5자 이상 입력해 주세요.');
+  if (body.agree !== true) throw E(400, '계약 내용을 확인하고 개인정보 수집·이용에 동의해 주세요.');
+  if (!sigOk(body.sig)) throw E(400, '서명을 해 주세요.');
+  return { from, to, addr, sig: body.sig };
+}
+// 서명한 계약서를 보관 (관리자 서명이 등록돼 있으면 같이 찍음). 시급은 계약서 금액으로 맞춤
+function addContract(w, f, ip) {
+  const wage = contractWage(), at = Date.now();
+  const hash = crypto.createHash('sha256').update(JSON.stringify([CONTRACT.ver, w.name, w.phone, w.bank, decPII(w.acct), decPII(w.rrn), f.addr, f.from, f.to, wage, at, crypto.createHash('sha256').update(f.sig).digest('hex')])).digest('hex');
+  const c = { id: 'c' + crypto.randomBytes(6).toString('hex'), wid: w.id, at, ver: CONTRACT.ver, name: w.name, phone: w.phone, addr: f.addr, from: f.from, to: f.to, wage, bank: w.bank, acct: w.acct, rrn: w.rrn, sig: f.sig, ip, hash };
+  if (db.settings.adminSig) { c.adminSig = db.settings.adminSig; c.adminAt = at; }
+  db.contracts.push(c); w.wage = wage;
+  return c;
+}
 const mask = (t, keep) => t ? t.slice(0, keep) + '*'.repeat(Math.max(0, t.length - keep)) : '';
 const contractView = c => ({ id: c.id, wid: c.wid, at: c.at, ver: c.ver, name: c.name, phone: c.phone, addr: c.addr, from: c.from, to: c.to, wage: c.wage, bank: c.bank, acct: decPII(c.acct), rrn: decPII(c.rrn), sig: c.sig, adminSig: c.adminSig || null, adminAt: c.adminAt || null, ip: c.ip, hash: c.hash });
 /* ---------- 알바 지원 ---------- */
@@ -341,7 +360,8 @@ async function api(req, url, body, ip, raw) {
     if (!ok) { fail(ip); throw E(401, '이름 또는 PIN이 올바르지 않습니다.'); }
     const { ttl, ...claims } = ok; return { token: sign({ ...claims, exp: Date.now() + (ttl || TOKEN_TTL) }) };
   }
-  if (route === 'POST /api/helper/signup') { // 헬퍼 첫 가입: 이름·휴대폰·은행·계좌·주민번호. 비밀번호 없음
+  if (route === 'GET /api/contract/template') return { ...CONTRACT, wage: contractWage(), today: kstDate(Date.now()), banks: BANKS }; // 로그인 전에도 계약서 문구는 볼 수 있음
+  if (route === 'POST /api/helper/contract') { // 헬퍼 첫 시작: 계약서를 작성(이름·휴대폰·주민번호·은행·계좌·주소·기간)하고 서명하면 계정이 만들어짐. 비밀번호 없음
     applyLimit(ip);
     if (body.hp) return { ok: true };
     const name = String(body.name || '').trim(), phone = normPhone(body.phone), bank = String(body.bank || '').trim();
@@ -351,12 +371,12 @@ async function api(req, url, body, ip, raw) {
     if (!BANKS.includes(bank)) throw E(400, '은행을 골라 주세요.');
     if (acct.length < 8 || acct.length > 20) throw E(400, `계좌번호를 확인해 주세요. (숫자 ${acct.length}자리)`);
     if (!rrnOk(rrn)) throw E(400, '주민등록번호 13자리를 확인해 주세요. (예: 000000-0000000)');
-    if (body.agree !== true) throw E(400, '개인정보 수집·이용에 동의해 주세요.');
-    if (db.workers.some(w => w.kind === 'helper' && w.phone === phone)) throw E(409, '이미 가입된 번호예요. "로그인"으로 들어와 주세요.');
+    const f = contractFields(body);
+    if (db.workers.some(w => w.kind === 'helper' && w.phone === phone)) throw E(409, '이미 가입된 번호예요. 처음 화면에서 이름과 휴대폰 번호로 로그인해 주세요.');
     if (db.workers.some(w => w.name === name)) throw E(409, '같은 이름이 이미 있어요. 이름 뒤에 구분을 붙여 주세요. (예: 김철수2)');
-    const w = { id: 'w' + crypto.randomBytes(6).toString('hex'), name, wage: db.settings.minWage, pin: null, kind: 'helper', phone, bank, acct: encPII(acct), rrn: encPII(rrn), at: Date.now() };
-    db.workers.push(w); await save();
-    sendPush({ title: '🙌 새 헬퍼 가입', body: `${name}님이 가입했어요`, tab: 'workers' }).catch(() => {});
+    const w = { id: 'w' + crypto.randomBytes(6).toString('hex'), name, wage: contractWage(), pin: null, kind: 'helper', phone, bank, acct: encPII(acct), rrn: encPII(rrn), at: Date.now() };
+    db.workers.push(w); addContract(w, f, ip); await save();
+    sendPush({ title: '✍️ 새 헬퍼 계약서', body: `${name}님이 계약서를 작성하고 서명했어요`, tab: 'workers' }).catch(() => {});
     return { token: sign({ role: 'worker', wid: w.id, exp: Date.now() + HELPER_TTL }) };
   }
   if (route === 'GET /api/recruit') { const r = db.settings.recruit; return { open: !!r.open, title: r.title, desc: r.desc }; } // 로그인 없이 볼 수 있는 모집 공고
@@ -393,17 +413,8 @@ async function api(req, url, body, ip, raw) {
     const w = auth.role === 'worker' && db.workers.find(x => x.id === auth.wid);
     if (!w || w.kind !== 'helper') throw E(403, '헬퍼만 서명할 수 있습니다.');
     if (contractOf(w.id)) throw E(409, '이미 서명한 계약서가 있습니다.');
-    const from = String(body.from || ''), to = String(body.to || ''), addr = String(body.addr || '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) throw E(400, '계약기간 시작일과 종료일을 골라 주세요.');
-    if (to < from) throw E(400, '종료일이 시작일보다 빠릅니다.');
-    if (addr.length < 5 || addr.length > 120) throw E(400, '주소를 5자 이상 입력해 주세요.');
-    if (body.agree !== true) throw E(400, '계약 내용을 확인하고 동의해 주세요.');
-    if (!sigOk(body.sig)) throw E(400, '서명을 해 주세요.');
-    const wage = contractWage(), at = Date.now();
-    const hash = crypto.createHash('sha256').update(JSON.stringify([CONTRACT.ver, w.name, w.phone, w.bank, decPII(w.acct), decPII(w.rrn), addr, from, to, wage, at, crypto.createHash('sha256').update(body.sig).digest('hex')])).digest('hex');
-    const c = { id: 'c' + crypto.randomBytes(6).toString('hex'), wid: w.id, at, ver: CONTRACT.ver, name: w.name, phone: w.phone, addr, from, to, wage, bank: w.bank, acct: w.acct, rrn: w.rrn, sig: body.sig, ip, hash };
-    if (db.settings.adminSig) { c.adminSig = db.settings.adminSig; c.adminAt = at; } // 관리자 서명이 등록돼 있으면 같이 찍음
-    db.contracts.push(c); w.wage = wage; await save();
+    const f = contractFields(body);
+    addContract(w, f, ip); await save();
     sendPush({ title: '✍️ 계약서 서명', body: `${w.name}님이 계약서에 서명했어요`, tab: 'workers' }).catch(() => {});
     return { ok: true };
   }
