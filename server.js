@@ -111,13 +111,18 @@ async function delPhotos(ids) {
   if (pool) return pool.query('delete from photos where id = any($1)', [ids]);
   for (const id of ids) { await fs.promises.rm(path.join(PHOTO_DIR, id), { force: true }); await fs.promises.rm(path.join(PHOTO_DIR, id + '.mime'), { force: true }); }
 }
-// 퇴근을 깜빡해 출근 후 14시간이 지난 기록은 자동 마감: 출근 + 8시간에 퇴근 처리하고 autoClosed 표시 (관리자가 월 정산에서 확인·수정)
+// 퇴근 버튼을 안 눌러도 그날 오후 4시(AUTO_OUT_TIME)가 되면 4시에 퇴근 처리. 4시 이후에 출근했는데 안 누른 기록은 출근 14시간 뒤 출근+8시간에 마감. 둘 다 autoClosed 표시
+const AUTO_OUT_TIME = '16:00';
 const AUTO_CLOSE_AFTER = 14 * 3600e3, AUTO_CLOSE_SHIFT = 8 * 3600e3;
 async function closeStale(now = Date.now()) {
   let n = 0;
   for (const r of db.records) {
-    if (r.out || now - r.in < AUTO_CLOSE_AFTER) continue;
-    const out = r.in + AUTO_CLOSE_SHIFT;
+    if (r.out) continue;
+    const cut = Date.parse(r.date + 'T' + AUTO_OUT_TIME + ':00+09:00');
+    let out;
+    if (r.in < cut && now >= cut) out = cut;                                   // 오후 4시 퇴근 처리
+    else if (now - r.in >= AUTO_CLOSE_AFTER) out = r.in + AUTO_CLOSE_SHIFT;    // 4시 이후 출근 → 14시간 뒤 마감
+    else continue;
     (r.segments || []).forEach(sg => { if (!sg.end) sg.end = Math.max(sg.start, out); });
     r.out = out; r.outLoc = null; r.autoClosed = true; n++;
   }
@@ -801,7 +806,7 @@ loadDb().then(() => {
   server.listen(PORT, () => console.log('bompunch on :' + PORT, pool ? '(postgres)' : '(file)'));
   const tidy = () => purgePhotos().catch(e => console.error('photo purge failed', e.message));
   const sweep = () => closeStale().then(n => { if (n) console.log('auto-closed', n, 'stale records'); }).catch(e => console.error('auto close failed', e.message));
-  sweep(); setInterval(sweep, 3600e3); // 퇴근 안 찍은 기록은 매시간 자동 마감
+  sweep(); setInterval(sweep, 5 * 60e3); // 퇴근 안 찍은 기록은 5분마다 확인해서 자동 마감
   tidy(); setInterval(tidy, 6 * 3600e3); // 90일 지난 사진은 6시간마다 정리
 })
   .catch(e => { console.error(e); process.exit(1); });

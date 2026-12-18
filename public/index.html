@@ -657,7 +657,7 @@ function adminView(){
     const t=ymd(new Date());
     const rs=S.records.filter(r=>r.date===t).sort((a,b)=>a.in-b.in);
     const rows=rs.map(r=>{const w=wm[r.wid];
-      return `<tr><td>${esc(w?w.name:'?')}${r.manual?' <span class="sub">(수동)</span>':''}${r.autoClosed?' <span class="tag" style="background:#f59e0b;color:#000">자동마감 · 시간 확인</span>':''}</td><td>${hm(r.in)}</td><td>${r.out?hm(r.out):'<span class="tag">근무중</span>'}</td>
+      return `<tr><td>${esc(w?w.name:'?')}${r.manual?' <span class="sub">(수동)</span>':''}${r.autoClosed?' <span class="tag" style="background:#f59e0b;color:#000">자동 퇴근 처리 · 시간 확인</span>':''}</td><td>${hm(r.in)}</td><td>${r.out?hm(r.out):'<span class="tag">근무중</span>'}</td>
       <td style="white-space:normal">${r.out?'':(curSeg(r)?segDesc(curSeg(r)):'<span class="sub">-</span>')}</td>
       <td><button class="sm ghost" data-act="delrec" data-id="${r.id}">삭제</button></td></tr>`}).join('');
     const opts=S.workers.map(w=>`<option value="${w.id}">${esc(w.name)}</option>`).join('');
@@ -683,7 +683,7 @@ function adminView(){
       if(open){const sel=ui.sel||{},nsel=rs.filter(r=>sel[r.id]).length;detail=`<div class="mdetail"><div class="shh" style="margin:6px 0 2px"><b>${esc(w.name)} · ${ui.month.replace('-','년 ')}월 기록</b><button class="sm ghost" data-act="openw" data-id="${w.id}">닫기</button></div>
         ${rs.length?`<div class="row" style="align-items:center;margin:4px 0 6px"><button class="sm ghost" data-act="selall" data-id="${w.id}">${nsel===rs.length?'전체 해제':'전체 선택'}</button><button class="sm danger" data-act="delsel" data-id="${w.id}" ${nsel?'':'disabled'}>선택 삭제${nsel?' ('+nsel+'건)':''}</button></div>`:''}
         ${[...rs].sort((a,b)=>b.in-a.in).map(r=>{const c=calc(r,w.wage);
-        return `<div class="mrec"><label style="display:flex;align-items:center;gap:8px;flex:1"><input type="checkbox" style="width:20px;height:20px;margin:0;flex:0 0 auto" data-act="selrec" data-id="${r.id}" ${sel[r.id]?'checked':''}><div><b>${r.date.slice(5).replace('-','/')}</b> ${hm(r.in)}~${r.out?hm(r.out):'근무중'}${r.manual?' <span class="sub">(수동)</span>':''}${r.autoClosed?' <span class="tag" style="background:#f59e0b;color:#000">자동마감 · 시간 확인</span>':''}
+        return `<div class="mrec"><label style="display:flex;align-items:center;gap:8px;flex:1"><input type="checkbox" style="width:20px;height:20px;margin:0;flex:0 0 auto" data-act="selrec" data-id="${r.id}" ${sel[r.id]?'checked':''}><div><b>${r.date.slice(5).replace('-','/')}</b> ${hm(r.in)}~${r.out?hm(r.out):'근무중'}${r.manual?' <span class="sub">(수동)</span>':''}${r.autoClosed?' <span class="tag" style="background:#f59e0b;color:#000">자동 퇴근 처리 · 시간 확인</span>':''}
           <div class="sub">${c?`${fmtMin(c.net)} · ${won(c.pay)}`:'아직 퇴근 전'}</div></div></label>
           <span style="display:flex;gap:6px">${photoIdsOfRec(r).length?`<button class="sm ghost" data-act="recphotos" data-id="${r.id}">📷 ${photoIdsOfRec(r).length}</button>`:''}<button class="sm danger" data-act="delrec" data-id="${r.id}" data-label="${esc(w.name)} ${r.date} ${hm(r.in)}~${r.out?hm(r.out):'근무중'}">삭제</button></span></div>`}).join('')||'<div class="sub" style="padding:8px 0">이 달 기록이 없습니다</div>'}</div>`}
       return `<tr class="mrow ${open?'on':''}" data-act="openw" data-id="${w.id}"><td>${open?'▾':'▸'} ${esc(w.name)}</td><td>${n}일</td><td>${fmtMin(reg)}</td><td>${fmtMin(ot)}</td><td>${won(w.wage)}</td><td><b>${won(pay)}</b></td></tr>`}).join('');
